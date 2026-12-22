@@ -64,4 +64,52 @@ describe('УПД Parser & Receipt Auto-Matcher', () => {
     expect(matches[0].item.name).toBe('Перчатки нитриловые');
     expect(matches[0].score).toBeGreaterThan(0.5);
   });
+
+  it('parses noisy multi-line scanned УПД rows with OCR borders, typos, and wrapped sizes', () => {
+    const noisyText = `
+      Универсальный передаточный документ
+      Счет-фактура № ТЕСТ-99 or 18 декабря 2026
+      Продавец: ‚090 «ПромЗащита-Бета»
+      Документ об отгрузке: Универсальный передаточный документ, № ТЕСТ-99 — от 18 декабря 2026
+      Наименование товара прослеживаемости
+      [Пер 100° 1 Перчатки нитриловые (06-043), [715 400,000] 43,27 952,13 5 280,00]
+      нитрил, неопудренные
+      голубой (9)
+      [RE-00001234 [Xanar мужской рабочий 3 1155.74 5779.69 без 7050,00
+      тк.диагональ, синий
+      (@4-46)170-176)
+      Всего к оплате 12 330,00
+    `;
+    const hdr = extractUpdHeader(noisyText);
+    expect(hdr.updNumber).toBe('ТЕСТ-99');
+    expect(hdr.updDate).toBe('2026-12-18');
+    expect(hdr.sellerName).toBe('ООО «ПромЗащита-Бета»');
+
+    const rows = parseUpdItemsFromText(noisyText);
+    expect(rows.length).toBe(2);
+    expect(rows[0].qty).toBe(400);
+    expect(rows[0].size).toBe('9');
+    expect(rows[0].unit).toBe('пар');
+    expect(rows[0].totalAmount).toBe(5280);
+
+    expect(rows[1].name).toContain('Халат');
+    expect(rows[1].size).toBe('44-46/170-176');
+    expect(rows[1].totalAmount).toBe(7050);
+  });
+
+  it('matches noisy OCR product typos and basis invoice numbers', () => {
+    const demo = createDemoVault();
+    const targetItem = demo.items.find((i) => i.name.includes('Перчатки'));
+    if (targetItem) targetItem.invoiceNo = 'Счёт № 7741 от 01.12.2026';
+
+    const matches = matchUpdItemToVault(
+      { name: 'Перчатки нтриловые (06-043)', size: '9', qty: 20, unit: 'пар', totalAmount: 4500 },
+      'ООО «ПромЗащита-Бета»',
+      demo,
+      'Счет № 7741 от 01.12.2026',
+    );
+    expect(matches.length).toBeGreaterThan(0);
+    expect(matches[0].reason).toContain('№ счёта/спец.');
+    expect(matches[0].score).toBeGreaterThan(0.7);
+  });
 });

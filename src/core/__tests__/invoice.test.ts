@@ -78,4 +78,22 @@ describe('Invoice Parser & Auto-Matcher', () => {
     expect(matches[0].item.name).toBe('Перчатки нитриловые');
     expect(matches[0].score).toBeGreaterThan(0.5);
   });
+
+  it('tolerates noisy OCR borders and wrapped size lines in invoices', () => {
+    const noisy = `
+      Счет на оплату № АВ-88 or 12 декабря 2026
+      Поставщик: ООО «СпецПоставка-Альфа», ИНН 7700000001
+      [1 | Куртка рабочая МОДЕЛЬ | 3 шт. | 4 650,00 | 13 950,00]
+      (р. 48-50у170-176)
+      Всего к оплате: 13 950,00
+    `;
+    const hdr = extractInvoiceHeader(noisy);
+    expect(hdr.invoiceNumber).toBe('АВ-88');
+    expect(hdr.invoiceDate).toBe('2026-12-12');
+    const items = parseInvoiceItemsFromText(noisy);
+    expect(items).toHaveLength(1);
+    expect(items[0].size).toBe('48-50/170-176');
+    expect(items[0].qty).toBe(3);
+    expect(items[0].totalAmount).toBe(13950);
+  });
 });

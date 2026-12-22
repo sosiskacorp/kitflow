@@ -7,9 +7,10 @@ import {
   FileUp,
   Plus,
   Receipt,
-  RotateCw,
+  RefreshCw,
   Trash2,
 } from 'lucide-react';
+import { ScanViewer } from '../components/ScanViewer';
 import { sha256Hex } from '../core/crypto/encoding';
 import {
   formatRuDate,
@@ -37,6 +38,7 @@ import {
   matchUpdItemToVault,
   parseUpdItemsFromText,
   type ParsedUpdItem,
+  type UpdMatchCandidate,
 } from '../core/parsers/updParser';
 import { importWorkbookXlsx } from '../core/parsers/xlsxImporter';
 
@@ -55,10 +57,12 @@ type ImportMode = 'memo' | 'invoice' | 'upd';
 
 interface UpdRowState extends ParsedUpdItem {
   matchedItemId: string;
+  candidates: UpdMatchCandidate[];
 }
 
 interface InvoiceRowState extends ParsedInvoiceItem {
   matchedItemId: string;
+  candidates: UpdMatchCandidate[];
 }
 
 export function ImportView({
@@ -112,10 +116,12 @@ export function ImportView({
     setUpdBasis(hdr.basis ?? '');
     setUpdRows(
       items.map((it) => {
-        const best = matchUpdItemToVault(it, hdr.sellerName, doc)[0];
+        const candidates = matchUpdItemToVault(it, hdr.sellerName, doc, hdr.basis);
+        const best = candidates[0];
         return {
           ...it,
-          matchedItemId: best && best.score >= 0.35 ? best.item.id : '',
+          candidates,
+          matchedItemId: best && best.score >= 0.28 ? best.item.id : '',
         };
       }),
     );
@@ -133,10 +139,40 @@ export function ImportView({
     setInvTotal(total !== undefined ? String(total) : '');
     setInvRows(
       items.map((it) => {
-        const best = matchInvoiceItemToVault(it, hdr.sellerName, doc)[0];
+        const candidates = matchInvoiceItemToVault(it, hdr.sellerName, doc, hdr.invoiceNumber);
+        const best = candidates[0];
         return {
           ...it,
-          matchedItemId: best && best.score >= 0.35 ? best.item.id : '',
+          candidates,
+          matchedItemId: best && best.score >= 0.28 ? best.item.id : '',
+        };
+      }),
+    );
+  };
+
+  const rematchUpdRows = () => {
+    setUpdRows((prev) =>
+      prev.map((row) => {
+        const candidates = matchUpdItemToVault(row, updSeller, doc, updBasis);
+        const best = candidates[0];
+        return {
+          ...row,
+          candidates,
+          matchedItemId: best && best.score >= 0.28 ? best.item.id : row.matchedItemId,
+        };
+      }),
+    );
+  };
+
+  const rematchInvoiceRows = () => {
+    setInvRows((prev) =>
+      prev.map((row) => {
+        const candidates = matchInvoiceItemToVault(row, invSeller, doc, invNumber);
+        const best = candidates[0];
+        return {
+          ...row,
+          candidates,
+          matchedItemId: best && best.score >= 0.28 ? best.item.id : row.matchedItemId,
         };
       }),
     );
@@ -623,53 +659,16 @@ export function ImportView({
 
       {parsed && (
         <div className="split-view">
-          <div className="scan-pane">
-            <div className="toolbar" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
-              <div className="row-inline">
-                <span className="badge badge-info">{parsed.sourceType}</span>
-                {parsed.pages.length > 1 &&
-                  parsed.pages.map((p, idx) => (
-                    <button
-                      key={p.pageNumber}
-                      className={`btn btn-sm ${idx === activePageIdx ? 'btn-primary' : ''}`}
-                      onClick={() => setActivePageIdx(idx)}
-                    >
-                      Стр. {p.pageNumber}
-                    </button>
-                  ))}
-              </div>
-              {parsed.fileName.toLowerCase().endsWith('.pdf') && (
-                <div className="row-inline" style={{ gap: 4 }}>
-                  <button className="btn btn-sm" onClick={() => void reRunPdfOcrRotated(90)}>
-                    <RotateCw size={13} /> +90°
-                  </button>
-                  <button className="btn btn-sm" onClick={() => void reRunPdfOcrRotated(180)}>
-                    <RotateCw size={13} /> 180°
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {parsed.pages[activePageIdx]?.imageDataUrl ? (
-              <img
-                src={parsed.pages[activePageIdx].imageDataUrl}
-                alt={`Страница ${activePageIdx + 1}`}
-              />
-            ) : (
-              <pre
-                className="mono"
-                style={{
-                  textAlign: 'left',
-                  whiteSpace: 'pre-wrap',
-                  background: 'var(--bg-surface)',
-                  padding: 12,
-                  borderRadius: 6,
-                }}
-              >
-                {parsed.pages[activePageIdx]?.rawText || 'Нет предпросмотра'}
-              </pre>
-            )}
-          </div>
+          <ScanViewer
+            imageDataUrl={parsed.pages[activePageIdx]?.imageDataUrl}
+            rawText={parsed.pages[activePageIdx]?.rawText}
+            sourceType={parsed.sourceType}
+            pageCount={parsed.pages.length}
+            activePageIdx={activePageIdx}
+            canRotate={parsed.fileName.toLowerCase().endsWith('.pdf')}
+            onSelectPage={setActivePageIdx}
+            onRotate={(delta) => void reRunPdfOcrRotated(delta)}
+          />
 
           {mode === 'upd' ? (
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -719,13 +718,41 @@ export function ImportView({
                 </div>
               </div>
 
+              {updRows.length > 0 && (() => {
+                const linkedCount = updRows.filter((r) => r.matchedItemId).length;
+                const matchedMemos = [
+                  ...new Set(
+                    updRows
+                      .map((r) => {
+                        const it = openItems.find((x) => x.id === r.matchedItemId);
+                        return it ? memoMap.get(it.memoId)?.number : undefined;
+                      })
+                      .filter((x): x is string => Boolean(x)),
+                  ),
+                ];
+                return (
+                  <div
+                    className={`alert ${linkedCount > 0 ? 'alert-info' : 'alert-warn'}`}
+                    style={{ fontSize: 12.2, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
+                  >
+                    <span>
+                      <strong>Автосопоставление:</strong> привязано {linkedCount} из {updRows.length}
+                      {matchedMemos.length > 0 ? ` · СЗ: ${matchedMemos.slice(0, 4).join(', ')}${matchedMemos.length > 4 ? '…' : ''}` : ''}
+                    </span>
+                    <button type="button" className="btn btn-sm" onClick={rematchUpdRows}>
+                      <RefreshCw size={12} /> Пересопоставить
+                    </button>
+                  </div>
+                );
+              })()}
+
               {updRows.length === 0 && (
                 <div className="alert alert-warn" style={{ fontSize: 12.2 }}>
                   <AlertTriangle size={15} style={{ flexShrink: 0 }} />
                   <span>
-                    Строки не распознались автоматически (часто скан повёрнут на бок или вверх
-                    ногами) — нажмите <strong>+90°</strong> / <strong>180°</strong> слева или
-                    добавьте строки вручную ниже.
+                    Строки не распознались автоматически — попробуйте повернуть скан (
+                    <strong>+90°</strong> / <strong>180°</strong>) или включите <strong>Лупу</strong>{' '}
+                    слева и добавьте строки вручную ниже.
                   </span>
                 </div>
               )}
@@ -786,23 +813,50 @@ export function ImportView({
                           />
                         </td>
                         <td>
-                          <select
-                            className="select"
-                            style={{ padding: '4px 6px', fontSize: 11.5 }}
-                            value={row.matchedItemId}
-                            onChange={(e) => updateUpdRow(idx, { matchedItemId: e.target.value })}
-                          >
-                            <option value="">— Пропустить —</option>
-                            {openItems.map((it) => {
-                              const m = memoMap.get(it.memoId);
-                              return (
-                                <option key={it.id} value={it.id}>
-                                  {m?.number ?? 'б/н'} · {it.name.slice(0, 28)}
-                                  {it.size ? ` (р.${it.size})` : ''} · {it.receivedQty ?? 0}/{it.qty}
-                                </option>
-                              );
-                            })}
-                          </select>
+                          {(() => {
+                            const selectedCand = row.candidates.find((c) => c.item.id === row.matchedItemId);
+                            const recommendedIds = new Set(row.candidates.map((c) => c.item.id));
+                            return (
+                              <>
+                                <select
+                                  className="select"
+                                  style={{ padding: '4px 6px', fontSize: 11.5 }}
+                                  value={row.matchedItemId}
+                                  onChange={(e) => updateUpdRow(idx, { matchedItemId: e.target.value })}
+                                >
+                                  <option value="">— Пропустить —</option>
+                                  {row.candidates.length > 0 && (
+                                    <optgroup label="Рекомендуемые совпадения">
+                                      {row.candidates.map((c) => (
+                                        <option key={c.item.id} value={c.item.id}>
+                                          ★ {Math.round(c.score * 100)}% · {c.memoNumber} · {c.item.name.slice(0, 24)}
+                                          {c.item.size ? ` (р.${c.item.size})` : ''} ({c.reason})
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                  <optgroup label="Все открытые заявки">
+                                    {openItems
+                                      .filter((it) => !recommendedIds.has(it.id))
+                                      .map((it) => {
+                                        const m = memoMap.get(it.memoId);
+                                        return (
+                                          <option key={it.id} value={it.id}>
+                                            {m?.number ?? 'б/н'} · {it.name.slice(0, 28)}
+                                            {it.size ? ` (р.${it.size})` : ''} · {it.receivedQty ?? 0}/{it.qty}
+                                          </option>
+                                        );
+                                      })}
+                                  </optgroup>
+                                </select>
+                                {selectedCand && (
+                                  <span className={`match-chip ${selectedCand.score < 0.5 ? 'warn' : ''}`}>
+                                    {Math.round(selectedCand.score * 100)}% · {selectedCand.reason}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                         </td>
                         <td>
                           <button
@@ -825,7 +879,7 @@ export function ImportView({
                 onClick={() =>
                   setUpdRows((prev) => [
                     ...prev,
-                    { name: '', size: '', unit: 'шт.', qty: 1, matchedItemId: '' },
+                    { name: '', size: '', unit: 'шт.', qty: 1, matchedItemId: '', candidates: [] },
                   ])
                 }
               >
@@ -903,13 +957,41 @@ export function ImportView({
                 <span>Сразу отметить оплаченным</span>
               </label>
 
+              {invRows.length > 0 && (() => {
+                const linkedCount = invRows.filter((r) => r.matchedItemId).length;
+                const matchedMemos = [
+                  ...new Set(
+                    invRows
+                      .map((r) => {
+                        const it = openItems.find((x) => x.id === r.matchedItemId);
+                        return it ? memoMap.get(it.memoId)?.number : undefined;
+                      })
+                      .filter((x): x is string => Boolean(x)),
+                  ),
+                ];
+                return (
+                  <div
+                    className={`alert ${linkedCount > 0 ? 'alert-info' : 'alert-warn'}`}
+                    style={{ fontSize: 12.2, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
+                  >
+                    <span>
+                      <strong>Автосопоставление:</strong> привязано {linkedCount} из {invRows.length}
+                      {matchedMemos.length > 0 ? ` · СЗ: ${matchedMemos.slice(0, 4).join(', ')}${matchedMemos.length > 4 ? '…' : ''}` : ''}
+                    </span>
+                    <button type="button" className="btn btn-sm" onClick={rematchInvoiceRows}>
+                      <RefreshCw size={12} /> Пересопоставить
+                    </button>
+                  </div>
+                );
+              })()}
+
               {invRows.length === 0 && (
                 <div className="alert alert-warn" style={{ fontSize: 12.2 }}>
                   <AlertTriangle size={15} style={{ flexShrink: 0 }} />
                   <span>
                     Строки счёта не распознались автоматически — попробуйте повернуть скан (
-                    <strong>+90°</strong> / <strong>180°</strong>) слева или добавьте позиции
-                    вручную ниже.
+                    <strong>+90°</strong> / <strong>180°</strong>) или включите <strong>Лупу</strong>{' '}
+                    слева и добавьте позиции вручную ниже.
                   </span>
                 </div>
               )}
@@ -1002,23 +1084,50 @@ export function ImportView({
                           />
                         </td>
                         <td>
-                          <select
-                            className="select"
-                            style={{ padding: '4px 6px', fontSize: 11.5 }}
-                            value={row.matchedItemId}
-                            onChange={(e) => updateInvRow(idx, { matchedItemId: e.target.value })}
-                          >
-                            <option value="">— Пропустить —</option>
-                            {openItems.map((it) => {
-                              const m = memoMap.get(it.memoId);
-                              return (
-                                <option key={it.id} value={it.id}>
-                                  {m?.number ?? 'б/н'} · {it.name.slice(0, 28)}
-                                  {it.size ? ` (р.${it.size})` : ''} · {it.qty} {it.unit}
-                                </option>
-                              );
-                            })}
-                          </select>
+                          {(() => {
+                            const selectedCand = row.candidates.find((c) => c.item.id === row.matchedItemId);
+                            const recommendedIds = new Set(row.candidates.map((c) => c.item.id));
+                            return (
+                              <>
+                                <select
+                                  className="select"
+                                  style={{ padding: '4px 6px', fontSize: 11.5 }}
+                                  value={row.matchedItemId}
+                                  onChange={(e) => updateInvRow(idx, { matchedItemId: e.target.value })}
+                                >
+                                  <option value="">— Пропустить —</option>
+                                  {row.candidates.length > 0 && (
+                                    <optgroup label="Рекомендуемые совпадения">
+                                      {row.candidates.map((c) => (
+                                        <option key={c.item.id} value={c.item.id}>
+                                          ★ {Math.round(c.score * 100)}% · {c.memoNumber} · {c.item.name.slice(0, 24)}
+                                          {c.item.size ? ` (р.${c.item.size})` : ''} ({c.reason})
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                  <optgroup label="Все открытые заявки">
+                                    {openItems
+                                      .filter((it) => !recommendedIds.has(it.id))
+                                      .map((it) => {
+                                        const m = memoMap.get(it.memoId);
+                                        return (
+                                          <option key={it.id} value={it.id}>
+                                            {m?.number ?? 'б/н'} · {it.name.slice(0, 28)}
+                                            {it.size ? ` (р.${it.size})` : ''} · {it.qty} {it.unit}
+                                          </option>
+                                        );
+                                      })}
+                                  </optgroup>
+                                </select>
+                                {selectedCand && (
+                                  <span className={`match-chip ${selectedCand.score < 0.5 ? 'warn' : ''}`}>
+                                    {Math.round(selectedCand.score * 100)}% · {selectedCand.reason}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                         </td>
                         <td>
                           <button
@@ -1041,7 +1150,7 @@ export function ImportView({
                 onClick={() =>
                   setInvRows((prev) => [
                     ...prev,
-                    { name: '', size: '', unit: 'шт.', qty: 1, matchedItemId: '' },
+                    { name: '', size: '', unit: 'шт.', qty: 1, matchedItemId: '', candidates: [] },
                   ])
                 }
               >

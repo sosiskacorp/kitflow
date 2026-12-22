@@ -1235,3 +1235,90 @@ button {
   border: 1px dashed var(--border-strong);
   background: color-mix(in srgb, var(--bg-subtle) 50%, transparent);
 }
+
+/* Scan Viewer with Loupe & Lightbox */
+.scan-scroll {
+  overflow: auto;
+  max-height: calc(76vh - 64px);
+  text-align: center;
+}
+
+.scan-stage {
+  border-radius: 6px;
+  user-select: none;
+}
+
+.scan-stage.loupe-active {
+  cursor: crosshair;
+}
+
+.scan-loupe {
+  position: absolute;
+  pointer-events: none;
+  z-index: 25;
+  border-radius: 10px;
+  border: 2px solid var(--accent);
+  background-color: #ffffff;
+  background-repeat: no-repeat;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.32);
+  overflow: hidden;
+}
+
+.scan-loupe-crosshair {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to right, transparent calc(50% - 0.5px), rgba(37, 99, 235, 0.35) calc(50% - 0.5px), rgba(37, 99, 235, 0.35) calc(50% + 0.5px), transparent calc(50% + 0.5px)),
+    linear-gradient(to bottom, transparent calc(50% - 0.5px), rgba(37, 99, 235, 0.35) calc(50% - 0.5px), rgba(37, 99, 235, 0.35) calc(50% + 0.5px), transparent calc(50% + 0.5px));
+}
+
+.scan-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  background: rgba(10, 18, 34, 0.72);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.scan-lightbox-inner {
+  width: min(1320px, 96vw);
+  height: 92vh;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--shadow-md);
+}
+
+.scan-lightbox-scroll {
+  flex: 1;
+  overflow: auto;
+  text-align: center;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px;
+}
+
+.match-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--success-soft);
+  color: var(--success);
+  margin-top: 3px;
+}
+
+.match-chip.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}

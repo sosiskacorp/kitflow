@@ -63,6 +63,13 @@ function parseRuDateText(raw?: string): string | undefined {
   return undefined;
 }
 
+function cleanOcrLine(raw: string): string {
+  return raw
+    .replace(/[\[\]|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function normalizeUnit(raw: string): string {
   const u = raw.toLowerCase().replace(/\.$/, '').trim();
   if (u === 'пара' || u === 'пар' || u === 'пар.') return 'пар';
@@ -74,25 +81,28 @@ function normalizeUnit(raw: string): string {
 }
 
 function extractSizeFromName(rawName: string): { cleanName: string; size?: string } {
-  const рMatch = /(?:^|\s|\()(?:р\.?|разм\.?|размер)\s*([0-9]{1,2}(?:\s*-\s*[0-9]{1,2})?(?:\s*\/\s*[0-9]{3}\s*-\s*[0-9]{3})?|[XSML]{1,4})\s*\)?/i.exec(rawName);
+  const рMatch =
+    /(?:^|\s|\()(?:р\.?|разм\.?|размер)\s*([0-9]{1,2}(?:\s*-\s*[0-9]{1,2})?(?:\s*[/уy]\s*[0-9]{3}\s*-\s*[0-9]{3})?|[XSML]{1,4})\s*\)?/i.exec(
+      rawName,
+    );
   if (рMatch) {
     const clean = (rawName.slice(0, рMatch.index) + ' ' + rawName.slice(рMatch.index + рMatch[0].length))
       .replace(/\(\s*\)/g, '')
       .replace(/[,;\s]+$/, '')
       .replace(/\s+/g, ' ')
       .trim();
-    return { cleanName: clean, size: рMatch[1].replace(/\s+/g, '').toUpperCase() };
+    return { cleanName: clean, size: рMatch[1].replace(/[уy]/gi, '/').replace(/\s+/g, '').toUpperCase() };
   }
-  const sizeTail = /\s*\((\d{1,2}(?:-\d{2})?)(?:\s*\/\s*(\d{3}-\d{3}))?\)\s*$/.exec(rawName);
+  const sizeTail = /\s*\((\d{1,2}(?:-\d{2})?)(?:\s*[/уy]\s*(\d{3}-\d{3}))?\)\s*$/i.exec(rawName);
   if (sizeTail) {
     const size = sizeTail[2] ? `${sizeTail[1]}/${sizeTail[2]}` : sizeTail[1];
     return { cleanName: rawName.slice(0, sizeTail.index).trim(), size };
   }
-  const parenSize = /\(\s*(\d{2}-\d{2}\s*\/\s*\d{3}-\d{3})\s*\)/.exec(rawName);
+  const parenSize = /\(\s*(\d{2}-\d{2}\s*[/уy]\s*\d{3}-\d{3})\s*\)/i.exec(rawName);
   if (parenSize) {
     return {
       cleanName: rawName.replace(parenSize[0], '').replace(/\s+/g, ' ').trim(),
-      size: parenSize[1].replace(/\s+/g, ''),
+      size: parenSize[1].replace(/[уy]/gi, '/').replace(/\s+/g, ''),
     };
   }
   return { cleanName: rawName.trim() };
@@ -124,7 +134,7 @@ export function extractInvoiceHeader(text: string): Omit<ParsedInvoiceResult, 'i
   let invoiceDate: string | undefined;
 
   const titleMatch =
-    /Сч[её]т(?:\s+на\s+оплату)?\s*№\s*([A-Za-zА-ЯЁа-яё0-9\-/]+)\s+от\s+(\d{1,2}\s*(?:[а-яё]+|\.\s*\d{1,2}\s*\.)\s*20\d{2})/i.exec(
+    /Сч[её]т(?:\s+на\s+оплату)?\s*№\s*([A-Za-zА-ЯЁа-яё0-9\-/]+)\s*(?:от|or|ст)\s+(\d{1,2}\s*(?:[а-яё]+|\.\s*\d{1,2}\s*\.)\s*20\d{2})/i.exec(
       clean,
     );
   if (titleMatch) {
@@ -191,12 +201,13 @@ export function extractInvoiceHeader(text: string): Omit<ParsedInvoiceResult, 'i
 /**
  * Parses standard Russian 1C / supplier invoice table rows:
  * `№ [Артикул] Наименование Кол-во Ед. Цена Сумма`
+ * Tolerates OCR table border noise (`[`, `]`, `|`) and wrapped continuation lines for sizes.
  */
 export function parseInvoiceItemsFromText(text: string): ParsedInvoiceItem[] {
   const lines = text
     .replace(/\r/g, '')
     .split('\n')
-    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .map(cleanOcrLine)
     .filter(Boolean);
 
   const items: ParsedInvoiceItem[] = [];
@@ -227,7 +238,16 @@ export function parseInvoiceItemsFromText(text: string): ParsedInvoiceItem[] {
       totalAmount = parseRuNumber(m1[4]);
     } else {
       const m2 = altTailRe.exec(line);
-      if (!m2) continue;
+      if (!m2) {
+        // Attach short continuation line containing size to the previous item
+        if (items.length > 0 && !items[items.length - 1].size && line.length <= 45) {
+          const contSize = extractSizeFromName(line).size;
+          if (contSize) {
+            items[items.length - 1].size = contSize;
+          }
+        }
+        continue;
+      }
       before = line.slice(0, m2.index).trim();
       unit = normalizeUnit(m2[1]);
       qty = parseRuNumber(m2[2]);
@@ -247,7 +267,6 @@ export function parseInvoiceItemsFromText(text: string): ParsedInvoiceItem[] {
       rawDesc = lines[i - 1].replace(/^\d{1,3}[.)]?\s+/, '').trim();
     }
 
-    // Optional leading SKU / article code (e.g. "ART-102 Перчатки...", "ПЕР354 Перчатки...")
     let article: string | undefined;
     const artMatch = /^([A-Za-zА-ЯЁа-яё]{1,5}[\-_]?[0-9][0-9A-Za-zА-ЯЁа-яё\-./]{1,18})\s+(.+)$/.exec(rawDesc);
     if (artMatch && artMatch[2].length >= 4) {
@@ -279,12 +298,13 @@ export function parseInvoiceItemsFromText(text: string): ParsedInvoiceItem[] {
   return items;
 }
 
-/** Reuses the УПД fuzzy matcher to link invoice rows to open vault requests. */
+/** Reuses the fuzzy УПД matcher to link invoice rows to open vault requests, with optional invoice number boost. */
 export function matchInvoiceItemToVault(
   invoiceItem: ParsedInvoiceItem,
   sellerName: string,
   doc: VaultDocument,
+  invoiceNumber?: string,
 ): UpdMatchCandidate[] {
   const asUpd: ParsedUpdItem = { ...invoiceItem };
-  return matchUpdItemToVault(asUpd, sellerName, doc);
+  return matchUpdItemToVault(asUpd, sellerName, doc, invoiceNumber);
 }
