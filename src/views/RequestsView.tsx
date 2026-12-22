@@ -4,6 +4,7 @@ import {
   Building2,
   CheckSquare,
   ChevronRight,
+  ExternalLink,
   FileSpreadsheet,
   FileText,
   FileUp,
@@ -634,19 +635,33 @@ export function RequestsView({
                       const isEditingTicket = editingCell?.itemId === it.id && editingCell.field === 'ticket';
                       return (
                         <>
-                          <button
-                            type="button"
-                            className="item-title-btn"
-                            title="Открыть карточку товара (фото, описание, № HD)"
-                            onClick={() => setDrawerItem(it)}
-                          >
-                            {card?.imageDataUrl ? (
-                              <img src={card.imageDataUrl} alt="" className="thumb-mini" />
-                            ) : card ? (
-                              <Package size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-                            ) : null}
-                            <span>{it.name}</span>
-                          </button>
+                          <div className="row-inline" style={{ gap: 6 }}>
+                            <button
+                              type="button"
+                              className="item-title-btn"
+                              title="Открыть карточку товара (фото, описание, № HD)"
+                              onClick={() => setDrawerItem(it)}
+                            >
+                              {card?.imageDataUrl ? (
+                                <img src={card.imageDataUrl} alt="" className="thumb-mini" />
+                              ) : card ? (
+                                <Package size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                              ) : null}
+                              <span>{it.name}</span>
+                            </button>
+                            {card?.sourceUrl && /^https?:\/\//i.test(card.sourceUrl) && (
+                              <a
+                                href={card.sourceUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="ext-mini"
+                                title="Открыть страницу товара у поставщика"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <ExternalLink size={12} />
+                              </a>
+                            )}
+                          </div>
                           <div className="item-meta">
                             {isEditingTicket ? (
                               <input

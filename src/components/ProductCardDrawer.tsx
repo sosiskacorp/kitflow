@@ -178,25 +178,15 @@ export function ProductCardDrawer({
             />
           </div>
 
-          <div className="paste-zone">
+          <div className="paste-zone" style={{ flexDirection: 'column', gap: 10, alignItems: 'stretch' }}>
             {imageDataUrl ? (
-              <div style={{ display: 'flex', gap: 12, alignItems: 'center', width: '100%' }}>
-                <img
-                  src={imageDataUrl}
-                  alt={displayName}
-                  style={{
-                    width: 88,
-                    height: 88,
-                    objectFit: 'contain',
-                    background: '#fff',
-                    borderRadius: 8,
-                    border: '1px solid var(--border)',
-                    flexShrink: 0,
-                  }}
-                />
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    Фото прикреплено (подтянется ко всем размерам этого товара)
+              <>
+                <div className="card-hero-wrap">
+                  <img src={imageDataUrl} alt={displayName} />
+                </div>
+                <div className="row-inline" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                  <span className="muted" style={{ fontSize: 11.5 }}>
+                    Общее фото для всех размеров этого товара
                   </span>
                   <div className="toolbar">
                     <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
@@ -221,7 +211,7 @@ export function ProductCardDrawer({
                     </button>
                   </div>
                 </div>
-              </div>
+              </>
             ) : (
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, width: '100%' }}>
                 <div className="thumb-empty">

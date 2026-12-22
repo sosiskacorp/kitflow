@@ -1124,13 +1124,47 @@ button {
 }
 
 .thumb-mini {
-  width: 30px;
-  height: 30px;
-  border-radius: 6px;
-  object-fit: cover;
+  width: 36px;
+  height: 36px;
+  border-radius: 7px;
+  object-fit: contain;
   background: #fff;
   border: 1px solid var(--border);
+  padding: 2px;
   flex-shrink: 0;
+}
+
+.card-hero-wrap {
+  width: 100%;
+  height: 185px;
+  border-radius: var(--radius-md);
+  background: #fff;
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 10px;
+}
+
+.card-hero-wrap img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.ext-mini {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  padding: 2px 4px;
+  border-radius: 4px;
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.ext-mini:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .thumb-empty {

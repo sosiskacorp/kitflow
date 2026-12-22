@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  FileCheck2,
   FileSpreadsheet,
   FileUp,
   Plus,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import { sha256Hex } from '../core/crypto/encoding';
 import {
+  formatRuDate,
   makeId,
   todayIsoDate,
   UNIT_OPTIONS,
@@ -21,6 +23,13 @@ import { detectDuplicates, matchSupplierForItem } from '../core/matching/matcher
 import { parseDocxMemo } from '../core/parsers/docxParser';
 import { type ParsedMemoItem, type ParsedMemoResult } from '../core/parsers/memoHeuristics';
 import { parsePdfMemo } from '../core/parsers/pdfParser';
+import {
+  extractUpdHeader,
+  isLikelyUpdText,
+  matchUpdItemToVault,
+  parseUpdItemsFromText,
+  type ParsedUpdItem,
+} from '../core/parsers/updParser';
 import { importWorkbookXlsx } from '../core/parsers/xlsxImporter';
 
 interface ImportViewProps {
@@ -34,12 +43,19 @@ interface ImportViewProps {
   onNotify: (msg: string) => void;
 }
 
+type ImportMode = 'memo' | 'upd';
+
+interface UpdRowState extends ParsedUpdItem {
+  matchedItemId: string;
+}
+
 export function ImportView({
   doc,
   onUpdateDoc,
   onPutAttachment,
   onNotify,
 }: ImportViewProps) {
+  const [mode, setMode] = useState<ImportMode>('memo');
   const [dragOver, setDragOver] = useState(false);
   const [progress, setProgress] = useState<{ label: string; percent: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +65,41 @@ export function ImportView({
   const [activePageIdx, setActivePageIdx] = useState(0);
   const [visualRotation, setVisualRotation] = useState(0);
   const [attachScan, setAttachScan] = useState(true);
+
+  // УПД Receipt state
+  const [updNumber, setUpdNumber] = useState('');
+  const [updDate, setUpdDate] = useState('');
+  const [updSeller, setUpdSeller] = useState('');
+  const [updBasis, setUpdBasis] = useState('');
+  const [updRows, setUpdRows] = useState<UpdRowState[]>([]);
+
+  const memoMap = useMemo(() => new Map(doc.memos.map((m) => [m.id, m])), [doc.memos]);
+  const openItems = useMemo(
+    () =>
+      doc.items.filter(
+        (it) => it.status !== 'received' && it.status !== 'in_stock' && it.status !== 'cancelled',
+      ),
+    [doc.items],
+  );
+
+  const hydrateUpdFromParsed = (res: ParsedMemoResult) => {
+    const combinedText = res.pages.map((p) => p.rawText).join('\n');
+    const hdr = extractUpdHeader(combinedText);
+    const items = parseUpdItemsFromText(combinedText);
+    setUpdNumber(hdr.updNumber);
+    setUpdDate(hdr.updDate ?? todayIsoDate());
+    setUpdSeller(hdr.sellerName);
+    setUpdBasis(hdr.basis ?? '');
+    setUpdRows(
+      items.map((it) => {
+        const best = matchUpdItemToVault(it, hdr.sellerName, doc)[0];
+        return {
+          ...it,
+          matchedItemId: best && best.score >= 0.35 ? best.item.id : '',
+        };
+      }),
+    );
+  };
 
   const handleFile = async (file: File) => {
     setError(null);
@@ -93,6 +144,7 @@ export function ImportView({
         setProgress({ label: 'Локальный разбор DOCX...', percent: 50 });
         const result = await parseDocxMemo(bytes, file.name);
         setParsed(result);
+        setMode('memo');
         setActivePageIdx(0);
         setVisualRotation(0);
         setProgress(null);
@@ -108,6 +160,12 @@ export function ImportView({
         setActivePageIdx(0);
         setVisualRotation(0);
         setProgress(null);
+
+        const combinedText = result.pages.map((p) => p.rawText).join('\n');
+        if (mode === 'upd' || isLikelyUpdText(combinedText)) {
+          setMode('upd');
+          hydrateUpdFromParsed(result);
+        }
         return;
       }
 
@@ -125,9 +183,9 @@ export function ImportView({
     if (f) void handleFile(f);
   };
 
-  const reRunPdfOcrRotated = async () => {
+  const reRunPdfOcrRotated = async (deltaDeg: number) => {
     if (!rawFileBytes || !parsed || !parsed.fileName.toLowerCase().endsWith('.pdf')) return;
-    const nextRot = (visualRotation + 90) % 360;
+    const nextRot = (visualRotation + deltaDeg) % 360;
     setVisualRotation(nextRot);
     try {
       const res = await parsePdfMemo(rawFileBytes, parsed.fileName, {
@@ -136,10 +194,20 @@ export function ImportView({
         onProgress: (label, percent) => setProgress({ label, percent }),
       });
       setParsed(res);
+      if (mode === 'upd') {
+        hydrateUpdFromParsed(res);
+      }
       setProgress(null);
     } catch (err) {
       setProgress(null);
       setError(err instanceof Error ? err.message : 'Ошибка повторного OCR');
+    }
+  };
+
+  const switchMode = (next: ImportMode) => {
+    setMode(next);
+    if (next === 'upd' && parsed && updRows.length === 0) {
+      hydrateUpdFromParsed(parsed);
     }
   };
 
@@ -149,6 +217,10 @@ export function ImportView({
       const items = prev.items.map((it, i) => (i === idx ? { ...it, ...patch } : it));
       return { ...prev, items };
     });
+  };
+
+  const updateUpdRow = (idx: number, patch: Partial<UpdRowState>) => {
+    setUpdRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
   };
 
   const saveParsedMemo = async () => {
@@ -218,18 +290,109 @@ export function ImportView({
       },
     );
 
-    onNotify(`СЗ ${parsed.memoNumber} (${parsed.items.length} поз.) сохранена и зашифрована`);
+    onNotify(`СЗ ${parsed.memoNumber} (${parsed.items.length} поз.) сохранена`);
     setParsed(null);
     setRawFileBytes(null);
   };
 
-  const duplicates = parsed
+  const applyUpdReceipt = async () => {
+    const linked = updRows.filter((r) => r.matchedItemId);
+    if (linked.length === 0) {
+      setError('Привяжите хотя бы одну строку УПД к заявке из базы.');
+      return;
+    }
+
+    const ruDate = formatRuDate(updDate || todayIsoDate());
+    const updLabel = `УПД № ${updNumber.trim() || 'б/н'} от ${ruDate}`;
+    const byItemId = new Map<string, { qty: number; amount: number; count: number }>();
+    for (const row of linked) {
+      const cur = byItemId.get(row.matchedItemId) ?? { qty: 0, amount: 0, count: 0 };
+      cur.qty += row.qty > 0 ? row.qty : 0;
+      cur.amount += row.totalAmount ?? 0;
+      cur.count += 1;
+      byItemId.set(row.matchedItemId, cur);
+    }
+
+    let closedCount = 0;
+    let partialCount = 0;
+
+    await onUpdateDoc(
+      (prev) => ({
+        ...prev,
+        items: prev.items.map((it) => {
+          const rec = byItemId.get(it.id);
+          if (!rec) return it;
+          const nextReceived = (it.receivedQty ?? 0) + rec.qty;
+          const isFull = nextReceived >= it.qty;
+          if (isFull) closedCount += 1;
+          else partialCount += 1;
+
+          const existingUpd = it.updNo ? `${it.updNo}; ${updLabel}` : updLabel;
+          const basisIsSpec = /спецификация/i.test(updBasis);
+          const basisIsInvoice = /сч[её]т/i.test(updBasis);
+          return {
+            ...it,
+            receivedQty: Math.round(nextReceived * 1000) / 1000,
+            status: isFull ? 'received' : 'partial_received',
+            receivedDate: updDate || todayIsoDate(),
+            updNo: existingUpd,
+            totalAmount: rec.amount > 0 ? Math.round(((it.totalAmount ?? 0) + rec.amount) * 100) / 100 : it.totalAmount,
+            invoiceNo: !it.invoiceNo && basisIsInvoice ? updBasis : it.invoiceNo,
+            contractSpec: !it.contractSpec && basisIsSpec ? updBasis : it.contractSpec,
+            updatedAt: new Date().toISOString(),
+          };
+        }),
+      }),
+      {
+        action: 'UPD_RECEIVED',
+        entityType: 'upd',
+        entityId: updNumber.trim() || 'upd',
+        summary: `Приход по ${updLabel}: закрыто ${closedCount}, частичных ${partialCount}`,
+      },
+      { immediate: true },
+    );
+
+    onNotify(`Приход проведён (${updLabel}): закрыто ${closedCount}, частичных ${partialCount}`);
+    setParsed(null);
+    setRawFileBytes(null);
+    setUpdRows([]);
+  };
+
+  const duplicates = parsed && mode === 'memo'
     ? detectDuplicates(parsed.memoNumber, parsed.items, doc.memos, doc.items)
     : [];
 
   return (
     <>
-      <div className="card">
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="row-inline" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+          <div className="pill-tabs" role="tablist" aria-label="Режим импорта">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'memo'}
+              className={`pill-tab ${mode === 'memo' ? 'active' : ''}`}
+              onClick={() => switchMode('memo')}
+            >
+              <FileUp size={14} /> Служебная записка (СЗ)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'upd'}
+              className={`pill-tab ${mode === 'upd' ? 'active' : ''}`}
+              onClick={() => switchMode('upd')}
+            >
+              <FileCheck2 size={14} /> Приход по УПД
+            </button>
+          </div>
+          <span className="muted" style={{ fontSize: 12 }}>
+            {mode === 'upd'
+              ? 'Загрузите скан или PDF УПД — позиции сами сопоставятся с открытыми заявками'
+              : 'Загрузите СЗ (PDF/DOCX) или книгу Excel (.xlsx)'}
+          </span>
+        </div>
+
         <div
           className={`dropzone ${dragOver ? 'over' : ''}`}
           onDragOver={(e) => {
@@ -239,20 +402,26 @@ export function ImportView({
           onDragLeave={() => setDragOver(false)}
           onDrop={onDrop}
         >
-          <FileUp size={32} color="var(--accent)" />
+          {mode === 'upd' ? (
+            <FileCheck2 size={32} color="var(--success)" />
+          ) : (
+            <FileUp size={32} color="var(--accent)" />
+          )}
           <div style={{ fontWeight: 700, fontSize: 15 }}>
-            Перетащите PDF-заявку (цифровую или скан), DOCX или книгу Excel (.xlsx)
+            {mode === 'upd'
+              ? 'Перетащите PDF или скан УПД для автоматического проведения прихода'
+              : 'Перетащите PDF-заявку (цифровую или скан), DOCX или книгу Excel (.xlsx)'}
           </div>
           <div className="muted" style={{ fontSize: 12.5, maxWidth: 620 }}>
-            100% локальная обработка в браузере (pdfjs-dist + локальный WASM OCR rus+eng + fflate).
+            100% локальная обработка в браузере (pdfjs-dist + оффлайн OCR rus+eng).
             Ни один байт файлов не отправляется в интернет.
           </div>
           <div className="toolbar" style={{ marginTop: 6 }}>
             <label className="btn btn-primary" style={{ cursor: 'pointer' }}>
-              <FileUp size={15} /> Выбрать PDF / DOCX
+              <FileUp size={15} /> {mode === 'upd' ? 'Выбрать PDF УПД' : 'Выбрать PDF / DOCX'}
               <input
                 type="file"
-                accept=".pdf,.docx"
+                accept={mode === 'upd' ? '.pdf' : '.pdf,.docx'}
                 style={{ display: 'none' }}
                 onChange={(e) => {
                   const f = e.target.files?.[0];
@@ -278,7 +447,7 @@ export function ImportView({
         </div>
 
         {progress && (
-          <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div className="row-inline" style={{ justifyContent: 'space-between', fontSize: 12.5 }}>
               <span>{progress.label}</span>
               <span className="num">{progress.percent}%</span>
@@ -290,7 +459,7 @@ export function ImportView({
         )}
 
         {error && (
-          <div className="alert alert-danger" style={{ marginTop: 12 }}>
+          <div className="alert alert-danger">
             <AlertTriangle size={16} style={{ flexShrink: 0 }} />
             <span>{error}</span>
           </div>
@@ -315,9 +484,14 @@ export function ImportView({
                   ))}
               </div>
               {parsed.fileName.toLowerCase().endsWith('.pdf') && (
-                <button className="btn btn-sm" onClick={() => void reRunPdfOcrRotated()}>
-                  <RotateCw size={13} /> Повернуть +90° и OCR
-                </button>
+                <div className="row-inline" style={{ gap: 4 }}>
+                  <button className="btn btn-sm" onClick={() => void reRunPdfOcrRotated(90)}>
+                    <RotateCw size={13} /> +90°
+                  </button>
+                  <button className="btn btn-sm" onClick={() => void reRunPdfOcrRotated(180)}>
+                    <RotateCw size={13} /> 180°
+                  </button>
+                </div>
               )}
             </div>
 
@@ -342,168 +516,331 @@ export function ImportView({
             )}
           </div>
 
-          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="card-title">
-              <span>Проверка распознанных данных</span>
-              <button className="btn btn-primary btn-sm" onClick={() => void saveParsedMemo()}>
-                <CheckCircle2 size={14} /> Добавить в заявки
-              </button>
-            </div>
-
-            {parsed.anomalies.map((a, i) => (
-              <div key={i} className="alert alert-warn" style={{ fontSize: 12.2 }}>
-                <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
-                <span>{a}</span>
+          {mode === 'upd' ? (
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="card-title">
+                <span>Приход по УПД</span>
+                <button className="btn btn-primary btn-sm" onClick={() => void applyUpdReceipt()}>
+                  <CheckCircle2 size={14} /> Провести приход
+                </button>
               </div>
-            ))}
 
-            {duplicates.map((d, i) => (
-              <div key={i} className="alert alert-danger" style={{ fontSize: 12.2 }}>
-                <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
-                <span>{d.message}</span>
+              <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
+                <div className="field">
+                  <label className="field-label">№ УПД</label>
+                  <input
+                    className="input"
+                    value={updNumber}
+                    onChange={(e) => setUpdNumber(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label className="field-label">Дата УПД</label>
+                  <input
+                    className="input"
+                    type="date"
+                    value={updDate}
+                    onChange={(e) => setUpdDate(e.target.value)}
+                  />
+                </div>
               </div>
-            ))}
 
-            <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
-              <div className="field">
-                <label className="field-label">Номер СЗ</label>
-                <input
-                  className="input"
-                  value={parsed.memoNumber}
-                  onChange={(e) => setParsed({ ...parsed, memoNumber: e.target.value })}
-                />
+              <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
+                <div className="field">
+                  <label className="field-label">Продавец</label>
+                  <input
+                    className="input"
+                    value={updSeller}
+                    onChange={(e) => setUpdSeller(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label className="field-label">Основание (Счёт / Спец.)</label>
+                  <input
+                    className="input"
+                    value={updBasis}
+                    onChange={(e) => setUpdBasis(e.target.value)}
+                  />
+                </div>
               </div>
-              <div className="field">
-                <label className="field-label">Дата</label>
-                <input
-                  className="input"
-                  type="date"
-                  value={parsed.memoDate ?? ''}
-                  onChange={(e) => setParsed({ ...parsed, memoDate: e.target.value })}
-                />
-              </div>
-              <div className="field">
-                <label className="field-label">Подразделение</label>
-                <input
-                  className="input"
-                  value={parsed.department}
-                  onChange={(e) => setParsed({ ...parsed, department: e.target.value })}
-                />
-              </div>
-            </div>
 
-            <label className="row-inline" style={{ fontSize: 12.5 }}>
-              <input
-                type="checkbox"
-                checked={attachScan}
-                onChange={(e) => setAttachScan(e.target.checked)}
-              />
-              <span>Прикрепить исходный файл к заявке (хранится локально в зашифрованном виде)</span>
-            </label>
+              {updRows.length === 0 && (
+                <div className="alert alert-warn" style={{ fontSize: 12.2 }}>
+                  <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                  <span>
+                    Строки не распознались автоматически (часто скан повёрнут на бок или вверх
+                    ногами) — нажмите <strong>+90°</strong> / <strong>180°</strong> слева или
+                    добавьте строки вручную ниже.
+                  </span>
+                </div>
+              )}
 
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Наименование</th>
-                    <th style={{ width: 115 }}>Размер</th>
-                    <th style={{ width: 70 }}>Кол-во</th>
-                    <th style={{ width: 80 }}>Ед.</th>
-                    <th style={{ width: 140 }}>Автоподбор</th>
-                    <th style={{ width: 34 }} />
-                  </tr>
-                </thead>
-                <tbody>
-                  {parsed.items.map((it, idx) => {
-                    const match = matchSupplierForItem(it.name, doc.rules);
-                    const supName = match.autoSupplierId
-                      ? doc.suppliers.find((s) => s.id === match.autoSupplierId)?.name ?? ''
-                      : '? не найдено';
-                    return (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Товар в УПД</th>
+                      <th style={{ width: 68 }}>Кол-во</th>
+                      <th style={{ width: 92 }}>Сумма, ₽</th>
+                      <th style={{ width: 230 }}>Связать с заявкой</th>
+                      <th style={{ width: 32 }} />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {updRows.map((row, idx) => (
                       <tr key={idx}>
                         <td>
                           <input
                             className="input"
-                            style={{ padding: '4px 6px' }}
-                            value={it.name}
-                            onChange={(e) => updateItem(idx, { name: e.target.value })}
+                            style={{ padding: '4px 6px', fontSize: 12 }}
+                            value={row.name}
+                            onChange={(e) => updateUpdRow(idx, { name: e.target.value })}
+                          />
+                          <input
+                            className="input"
+                            style={{ padding: '2px 6px', fontSize: 11, marginTop: 3 }}
+                            placeholder="Размер"
+                            value={row.size ?? ''}
+                            onChange={(e) => updateUpdRow(idx, { size: e.target.value })}
                           />
                         </td>
                         <td>
                           <input
-                            className="input"
-                            style={{ padding: '4px 6px' }}
-                            value={it.size ?? ''}
-                            onChange={(e) => updateItem(idx, { size: e.target.value })}
-                          />
-                        </td>
-                        <td>
-                          <input
-                            className="input"
+                            className="input num"
                             type="number"
                             min="0.01"
                             step="any"
-                            style={{ padding: '4px 6px' }}
-                            value={it.qty}
-                            onChange={(e) => updateItem(idx, { qty: Number(e.target.value) || 1 })}
+                            style={{ padding: '4px 6px', fontSize: 12 }}
+                            value={row.qty}
+                            onChange={(e) => updateUpdRow(idx, { qty: Number(e.target.value) || 0 })}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            className="input num"
+                            type="number"
+                            min="0"
+                            step="any"
+                            style={{ padding: '4px 6px', fontSize: 12 }}
+                            value={row.totalAmount ?? ''}
+                            onChange={(e) =>
+                              updateUpdRow(idx, {
+                                totalAmount: e.target.value === '' ? undefined : Number(e.target.value),
+                              })
+                            }
                           />
                         </td>
                         <td>
                           <select
                             className="select"
-                            style={{ padding: '4px 6px' }}
-                            value={it.unit}
-                            onChange={(e) => updateItem(idx, { unit: e.target.value })}
+                            style={{ padding: '4px 6px', fontSize: 11.5 }}
+                            value={row.matchedItemId}
+                            onChange={(e) => updateUpdRow(idx, { matchedItemId: e.target.value })}
                           >
-                            {UNIT_OPTIONS.map((u) => (
-                              <option key={u} value={u}>
-                                {u}
-                              </option>
-                            ))}
+                            <option value="">— Пропустить —</option>
+                            {openItems.map((it) => {
+                              const m = memoMap.get(it.memoId);
+                              return (
+                                <option key={it.id} value={it.id}>
+                                  {m?.number ?? 'б/н'} · {it.name.slice(0, 28)}
+                                  {it.size ? ` (р.${it.size})` : ''} · {it.receivedQty ?? 0}/{it.qty}
+                                </option>
+                              );
+                            })}
                           </select>
-                        </td>
-                        <td style={{ fontSize: 11.5 }}>
-                          <span className={`badge ${match.autoSupplierId ? 'badge-info' : 'badge-danger'}`}>
-                            {supName}
-                          </span>
                         </td>
                         <td>
                           <button
                             className="btn btn-sm"
                             style={{ padding: '3px 5px', color: 'var(--danger)' }}
-                            onClick={() =>
-                              setParsed({
-                                ...parsed,
-                                items: parsed.items.filter((_, i) => i !== idx),
-                              })
-                            }
+                            onClick={() => setUpdRows((prev) => prev.filter((_, i) => i !== idx))}
                           >
                             <Trash2 size={13} />
                           </button>
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
 
-            <button
-              className="btn btn-sm"
-              style={{ alignSelf: 'flex-start' }}
-              onClick={() =>
-                setParsed({
-                  ...parsed,
-                  items: [
-                    ...parsed.items,
-                    { name: '', size: '', qty: 1, unit: 'шт.', confidence: 100 },
-                  ],
-                })
-              }
-            >
-              <Plus size={14} /> Добавить строку вручную
-            </button>
-          </div>
+              <button
+                className="btn btn-sm"
+                style={{ alignSelf: 'flex-start' }}
+                onClick={() =>
+                  setUpdRows((prev) => [
+                    ...prev,
+                    { name: '', size: '', unit: 'шт.', qty: 1, matchedItemId: '' },
+                  ])
+                }
+              >
+                <Plus size={14} /> Добавить строку УПД
+              </button>
+            </div>
+          ) : (
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="card-title">
+                <span>Проверка распознанных данных</span>
+                <button className="btn btn-primary btn-sm" onClick={() => void saveParsedMemo()}>
+                  <CheckCircle2 size={14} /> Добавить в заявки
+                </button>
+              </div>
+
+              {parsed.anomalies.map((a, i) => (
+                <div key={i} className="alert alert-warn" style={{ fontSize: 12.2 }}>
+                  <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>{a}</span>
+                </div>
+              ))}
+
+              {duplicates.map((d, i) => (
+                <div key={i} className="alert alert-danger" style={{ fontSize: 12.2 }}>
+                  <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>{d.message}</span>
+                </div>
+              ))}
+
+              <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
+                <div className="field">
+                  <label className="field-label">Номер СЗ</label>
+                  <input
+                    className="input"
+                    value={parsed.memoNumber}
+                    onChange={(e) => setParsed({ ...parsed, memoNumber: e.target.value })}
+                  />
+                </div>
+                <div className="field">
+                  <label className="field-label">Дата</label>
+                  <input
+                    className="input"
+                    type="date"
+                    value={parsed.memoDate ?? ''}
+                    onChange={(e) => setParsed({ ...parsed, memoDate: e.target.value })}
+                  />
+                </div>
+                <div className="field">
+                  <label className="field-label">Подразделение</label>
+                  <input
+                    className="input"
+                    value={parsed.department}
+                    onChange={(e) => setParsed({ ...parsed, department: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              <label className="row-inline" style={{ fontSize: 12.5 }}>
+                <input
+                  type="checkbox"
+                  checked={attachScan}
+                  onChange={(e) => setAttachScan(e.target.checked)}
+                />
+                <span>Прикрепить исходный файл к заявке (хранится локально в зашифрованном виде)</span>
+              </label>
+
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Наименование</th>
+                      <th style={{ width: 115 }}>Размер</th>
+                      <th style={{ width: 70 }}>Кол-во</th>
+                      <th style={{ width: 80 }}>Ед.</th>
+                      <th style={{ width: 140 }}>Автоподбор</th>
+                      <th style={{ width: 34 }} />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {parsed.items.map((it, idx) => {
+                      const match = matchSupplierForItem(it.name, doc.rules);
+                      const supName = match.autoSupplierId
+                        ? doc.suppliers.find((s) => s.id === match.autoSupplierId)?.name ?? ''
+                        : '? не найдено';
+                      return (
+                        <tr key={idx}>
+                          <td>
+                            <input
+                              className="input"
+                              style={{ padding: '4px 6px' }}
+                              value={it.name}
+                              onChange={(e) => updateItem(idx, { name: e.target.value })}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              className="input"
+                              style={{ padding: '4px 6px' }}
+                              value={it.size ?? ''}
+                              onChange={(e) => updateItem(idx, { size: e.target.value })}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              className="input"
+                              type="number"
+                              min="0.01"
+                              step="any"
+                              style={{ padding: '4px 6px' }}
+                              value={it.qty}
+                              onChange={(e) => updateItem(idx, { qty: Number(e.target.value) || 1 })}
+                            />
+                          </td>
+                          <td>
+                            <select
+                              className="select"
+                              style={{ padding: '4px 6px' }}
+                              value={it.unit}
+                              onChange={(e) => updateItem(idx, { unit: e.target.value })}
+                            >
+                              {UNIT_OPTIONS.map((u) => (
+                                <option key={u} value={u}>
+                                  {u}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td style={{ fontSize: 11.5 }}>
+                            <span className={`badge ${match.autoSupplierId ? 'badge-info' : 'badge-danger'}`}>
+                              {supName}
+                            </span>
+                          </td>
+                          <td>
+                            <button
+                              className="btn btn-sm"
+                              style={{ padding: '3px 5px', color: 'var(--danger)' }}
+                              onClick={() =>
+                                setParsed({
+                                  ...parsed,
+                                  items: parsed.items.filter((_, i) => i !== idx),
+                                })
+                              }
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <button
+                className="btn btn-sm"
+                style={{ alignSelf: 'flex-start' }}
+                onClick={() =>
+                  setParsed({
+                    ...parsed,
+                    items: [
+                      ...parsed.items,
+                      { name: '', size: '', qty: 1, unit: 'шт.', confidence: 100 },
+                    ],
+                  })
+                }
+              >
+                <Plus size={14} /> Добавить строку вручную
+              </button>
+            </div>
+          )}
         </div>
       )}
     </>
