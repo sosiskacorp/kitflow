@@ -209,12 +209,36 @@ export async function cloudPushEncryptedVault(
   uid: string,
   payload: RemoteEncryptedVault,
 ): Promise<void> {
+  if (payload.envelope.ciphertext.length > 880_000) {
+    throw new Error(
+      `Зашифрованная база превышает лимит облачного документа (${Math.round(payload.envelope.ciphertext.length / 1024)} КБ).`,
+    );
+  }
+  const cleanHeader: Record<string, string | number> = {
+    v: 1,
+    kdf: payload.header.kdf,
+    iterations: payload.header.iterations,
+    salt: payload.header.salt,
+    wrappedDekIv: payload.header.wrappedDekIv,
+    wrappedDekCiphertext: payload.header.wrappedDekCiphertext,
+  };
+  if (typeof payload.header.createdAt === 'string') cleanHeader.createdAt = payload.header.createdAt;
+  if (typeof payload.header.updatedAt === 'string') cleanHeader.updatedAt = payload.header.updatedAt;
+
+  const cleanEnvelope: Record<string, string | number> = {
+    v: 1,
+    alg: 'AES-256-GCM',
+    iv: payload.envelope.iv,
+    aad: payload.envelope.aad,
+    ciphertext: payload.envelope.ciphertext,
+  };
+
   const { db } = await getFirebaseServices(config);
   const { doc, setDoc } = await import('firebase/firestore');
   await setDoc(doc(db, 'users', uid, 'vault', 'main'), {
     v: 1,
     updatedAt: payload.updatedAt,
-    header: payload.header,
-    envelope: payload.envelope,
+    header: cleanHeader,
+    envelope: cleanEnvelope,
   });
 }

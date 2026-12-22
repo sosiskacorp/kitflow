@@ -1,3 +1,4 @@
+import { gunzipSync, gzipSync } from 'fflate';
 import {
   PortableVaultFileSchema,
   type EncryptedEnvelope,
@@ -223,7 +224,9 @@ export async function encryptJson(
   value: unknown,
   aad: string,
 ): Promise<EncryptedEnvelope> {
-  return encryptBytes(dek, encoder.encode(JSON.stringify(value)), aad);
+  const raw = encoder.encode(JSON.stringify(value));
+  const compressed = gzipSync(raw, { level: 6 });
+  return encryptBytes(dek, compressed, aad);
 }
 
 export async function decryptJson<T>(
@@ -232,7 +235,9 @@ export async function decryptJson<T>(
   expectedAad: string,
 ): Promise<T> {
   const bytes = await decryptBytes(dek, envelope, expectedAad);
-  return JSON.parse(decoder.decode(bytes)) as T;
+  const isGzip = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+  const plainBytes = isGzip ? gunzipSync(bytes) : bytes;
+  return JSON.parse(decoder.decode(plainBytes)) as T;
 }
 
 export async function encryptVaultFile(

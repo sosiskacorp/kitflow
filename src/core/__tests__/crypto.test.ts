@@ -4,6 +4,7 @@ import {
   createVaultHeader,
   decryptJson,
   decryptVaultFile,
+  encryptBytes,
   encryptJson,
   encryptVaultFile,
   rewrapDek,
@@ -79,5 +80,38 @@ describe('Envelope Encryption & Security Core', () => {
     const res = await verifyAuditChain(tampered);
     expect(res.valid).toBe(false);
     expect(res.brokenAtSeq).toBe(2);
+  });
+
+  it('compresses large JSON vaults and remains backwards-compatible with uncompressed envelopes', async () => {
+    const { dek } = await createVaultHeader('Compress!2026', FAST_ITERS);
+    const largeDoc = {
+      items: Array.from({ length: 1500 }, (_, i) => ({
+        id: `item-${i}`,
+        name: 'Костюм утеплённый рабочий стандартный комплект зимний',
+        department: 'Цех № 1',
+        status: 'received',
+        note: 'Поставка по спецификации без замечаний, закрыто полностью',
+        qty: (i % 20) + 1,
+      })),
+    };
+    const rawBytes = new TextEncoder().encode(JSON.stringify(largeDoc)).length;
+    expect(rawBytes).toBeGreaterThan(400_000);
+
+    const compressedEnv = await encryptJson(dek, largeDoc, 'records:vault-doc-v1:v1');
+    expect(compressedEnv.ciphertext.length).toBeLessThan(120_000);
+    const decoded = await decryptJson<typeof largeDoc>(dek, compressedEnv, 'records:vault-doc-v1:v1');
+    expect(decoded.items.length).toBe(1500);
+    expect(decoded.items[1499].id).toBe('item-1499');
+
+    // Legacy uncompressed envelope compatibility
+    const legacyPayload = { ok: true, msg: 'legacy-utf8' };
+    const legacyEnv = await encryptBytes(
+      dek,
+      new TextEncoder().encode(JSON.stringify(legacyPayload)),
+      'records:vault-doc-v1:v1',
+    );
+    expect(await decryptJson<typeof legacyPayload>(dek, legacyEnv, 'records:vault-doc-v1:v1')).toEqual(
+      legacyPayload,
+    );
   });
 });

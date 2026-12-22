@@ -1,7 +1,7 @@
 {
   "name": "kitflow",
   "private": true,
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "KitFlow — локальное PWA для удобной обработки заявок, импорта PDF/DOCX/Excel (включая оффлайн OCR), писем поставщикам и спецификаций без макросов.",
   "homepage": "https://sosiskacorp.github.io/kitflow/",
   "repository": {
