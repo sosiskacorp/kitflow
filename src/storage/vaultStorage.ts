@@ -11,9 +11,18 @@ import type {
   VaultHeader,
 } from '../core/domain/schema';
 
+export interface SessionRecord {
+  dek: CryptoKey;
+  expiresAt: number;
+  cloudUser?: { uid: string; email: string };
+}
+
 export interface VaultStorage {
   getHeader(): Promise<VaultHeader | null>;
   setHeader(header: VaultHeader): Promise<void>;
+  getSession(): Promise<SessionRecord | null>;
+  setSession(session: SessionRecord): Promise<void>;
+  clearSession(): Promise<void>;
   loadDocument(dek: CryptoKey): Promise<VaultDocument | null>;
   saveDocument(dek: CryptoKey, doc: VaultDocument): Promise<void>;
   putAttachment(dek: CryptoKey, id: string, bytes: Uint8Array): Promise<void>;
@@ -33,6 +42,7 @@ const STORE_RECORDS = 'records';
 const STORE_ATTACHMENTS = 'attachments';
 
 const KEY_HEADER = 'vault-header-v1';
+const KEY_SESSION = 'vault-session-v1';
 const KEY_DOC = 'vault-doc-v1';
 const AAD_DOC = 'records:vault-doc-v1:v1';
 
@@ -106,6 +116,9 @@ function idbDelete(storeName: string, key: string): Promise<void> {
 export const encryptedIndexedDbStore: VaultStorage = {
   getHeader: () => idbGet<VaultHeader>(STORE_META, KEY_HEADER),
   setHeader: (header) => idbPut(STORE_META, KEY_HEADER, header),
+  getSession: () => idbGet<SessionRecord>(STORE_META, KEY_SESSION),
+  setSession: (session) => idbPut(STORE_META, KEY_SESSION, session),
+  clearSession: () => idbDelete(STORE_META, KEY_SESSION),
   getRawEnvelope: () => idbGet<EncryptedEnvelope>(STORE_RECORDS, KEY_DOC),
 
   async loadDocument(dek: CryptoKey): Promise<VaultDocument | null> {
@@ -189,6 +202,7 @@ export const encryptedIndexedDbStore: VaultStorage = {
 /** In-memory encrypted store for fast, isolated unit tests (Liskov-substitutable). */
 export function createMemoryVaultStore(): VaultStorage {
   let header: VaultHeader | null = null;
+  let session: SessionRecord | null = null;
   let docEnv: EncryptedEnvelope | null = null;
   const attachments = new Map<string, EncryptedEnvelope>();
 
@@ -198,6 +212,15 @@ export function createMemoryVaultStore(): VaultStorage {
     },
     async setHeader(next) {
       header = next;
+    },
+    async getSession() {
+      return session;
+    },
+    async setSession(next) {
+      session = next;
+    },
+    async clearSession() {
+      session = null;
     },
     async getRawEnvelope() {
       return docEnv;
@@ -239,6 +262,7 @@ export function createMemoryVaultStore(): VaultStorage {
     },
     async destroyVault() {
       header = null;
+      session = null;
       docEnv = null;
       attachments.clear();
     },

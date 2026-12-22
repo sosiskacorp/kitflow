@@ -174,7 +174,7 @@ export function App() {
             <span>Выйти</span>
           </button>
           <div className="muted" style={{ fontSize: 10.5, padding: '2px 12px 0' }}>
-            KitFlow v1.3.2
+            KitFlow v1.3.3
           </div>
         </div>
       </aside>
@@ -269,6 +269,8 @@ export function App() {
               doc={doc}
               biometricAvailable={vault.biometricAvailable}
               biometricEnabled={vault.biometricEnabled}
+              lockOnHidden={vault.lockOnHidden}
+              onSetLockOnHidden={vault.setLockOnHidden}
               cloudUser={vault.cloudUser}
               syncStatus={vault.syncStatus}
               lastSyncedAt={vault.lastSyncedAt}

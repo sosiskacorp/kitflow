@@ -23,7 +23,7 @@ export function createEmptyVault(year = new Date().getFullYear()): VaultDocument
       activeYear: year,
     },
     security: {
-      autoLockMinutes: 60,
+      autoLockMinutes: 480,
       lockOnHidden: false,
       privacyModeDefault: false,
     },
@@ -244,7 +244,7 @@ export function createDemoVault(): VaultDocument {
       activeYear: 2026,
     },
     security: {
-      autoLockMinutes: 60,
+      autoLockMinutes: 480,
       lockOnHidden: false,
       privacyModeDefault: false,
     },

@@ -24,6 +24,7 @@ import {
   cloudPullEncryptedVault,
   cloudPushCard,
   cloudPushEncryptedVault,
+  cloudRestoreCurrentUser,
   cloudSignIn,
   cloudSignOut,
   loadCloudConfig,
@@ -41,6 +42,7 @@ const AAD_DOC = 'records:vault-doc-v1:v1';
 // Remember only non-sensitive biometric flag (credentialId is a public WebAuthn handle).
 // Zero business data ever touches localStorage.
 const BIOMETRIC_HANDLE_KEY = 'siz_vault_webauthn_handle';
+const LOCK_ON_HIDDEN_KEY = 'kitflow-lock-on-hidden';
 
 export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
   const [state, setState] = useState<VaultState>('loading');
@@ -60,6 +62,13 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
   const [cloudConfig] = useState<FirebaseCloudConfig | null>(() => loadCloudConfig());
   const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
   const [cards, setCards] = useState<Record<string, ProductCard>>({});
+  const [lockOnHidden, setLockOnHiddenState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LOCK_ON_HIDDEN_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('local');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -72,7 +81,36 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
   const cloudUserRef = useRef<CloudUser | null>(cloudUser);
   const pushTimerRef = useRef<number | null>(null);
   const lastActivityRef = useRef<number>(Date.now());
+  const lastSessionTouchRef = useRef<number>(0);
   const sessionPassphraseHintRef = useRef<string | null>(null); // cleared on lock
+
+  const setLockOnHidden = useCallback((value: boolean) => {
+    setLockOnHiddenState(value);
+    try {
+      if (value) localStorage.setItem(LOCK_ON_HIDDEN_KEY, '1');
+      else localStorage.removeItem(LOCK_ON_HIDDEN_KEY);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  const persistSession = useCallback(
+    async (dek: CryptoKey, targetDoc: VaultDocument, user: CloudUser | null) => {
+      const ttlMin = Math.max(targetDoc.security.autoLockMinutes || 480, 60);
+      const expiresAt = Date.now() + ttlMin * 60_000;
+      lastSessionTouchRef.current = Date.now();
+      try {
+        await storage.setSession({
+          dek,
+          expiresAt,
+          cloudUser: user ?? undefined,
+        });
+      } catch {
+        // Ignore browsers that block storing CryptoKey in IndexedDB
+      }
+    },
+    [storage],
+  );
 
   cloudConfigRef.current = cloudConfig;
   cloudUserRef.current = cloudUser;
@@ -85,18 +123,83 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     }, 3200);
   }, []);
 
-  // Bootstrap: check if encrypted vault header exists in IndexedDB
+  // Bootstrap: check for active persisted session (so F5 / reload stays logged in)
   useEffect(() => {
     let active = true;
     void (async () => {
       try {
-        const [hdr, bio] = await Promise.all([
+        const [hdr, bio, savedSession] = await Promise.all([
           storage.getHeader(),
           isPlatformBiometricAvailable(),
+          storage.getSession().catch(() => null),
         ]);
         if (!active) return;
         setBiometricAvailable(bio);
         headerRef.current = hdr;
+
+        if (hdr && savedSession && Date.now() < savedSession.expiresAt) {
+          try {
+            const loaded = await storage.loadDocument(savedSession.dek);
+            if (loaded && active) {
+              const loadedCards = await storage.loadAllCards(savedSession.dek);
+              if (!active) return;
+              dekRef.current = savedSession.dek;
+              docRef.current = loaded;
+              lastActivityRef.current = Date.now();
+              setDoc(loaded);
+              setCards(loadedCards);
+              setPrivacyMode(loaded.security.privacyModeDefault);
+              setState('ready');
+
+              const cfg = cloudConfigRef.current;
+              let restoredUser: CloudUser | null = savedSession.cloudUser ?? null;
+              if (cfg) {
+                try {
+                  const fbUser = await cloudRestoreCurrentUser(cfg);
+                  if (fbUser) restoredUser = fbUser;
+                } catch {
+                  // Keep cached cloudUser hint if offline
+                }
+              }
+              if (!active) return;
+              if (restoredUser) {
+                setCloudUser(restoredUser);
+                setSyncStatus('synced');
+              }
+              void persistSession(savedSession.dek, loaded, restoredUser);
+
+              // Silent background cloud pull/merge on reload
+              if (cfg && restoredUser) {
+                void (async () => {
+                  try {
+                    const remote = await cloudPullEncryptedVault(cfg, restoredUser.uid);
+                    if (remote && active && dekRef.current) {
+                      const remoteDoc = await decryptJson<VaultDocument>(
+                        dekRef.current,
+                        remote.envelope,
+                        AAD_DOC,
+                      );
+                      if (Date.parse(remoteDoc.updatedAt) > Date.parse(loaded.updatedAt)) {
+                        const merged = mergeVaultDocuments(docRef.current ?? loaded, remoteDoc);
+                        setDoc(merged);
+                        docRef.current = merged;
+                        await storage.saveDocument(dekRef.current, merged);
+                      }
+                    }
+                  } catch {
+                    // Stay usable offline on reload
+                  }
+                })();
+              }
+              return;
+            }
+          } catch {
+            void storage.clearSession().catch(() => {});
+          }
+        } else if (savedSession) {
+          void storage.clearSession().catch(() => {});
+        }
+
         setState(hdr ? 'unlock' : 'create');
       } catch (err) {
         if (!active) return;
@@ -107,7 +210,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     return () => {
       active = false;
     };
-  }, [storage]);
+  }, [storage, persistSession]);
 
   const pushCurrentEnvelope = useCallback(
     async (cfg: FirebaseCloudConfig, user: CloudUser) => {
@@ -164,6 +267,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       }
       dekRef.current = null;
       sessionPassphraseHintRef.current = null;
+      void storage.clearSession().catch(() => {});
       setCloudUser(null);
       setCards({});
       setSyncStatus('local');
@@ -181,26 +285,31 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     } else {
       finalize();
     }
-  }, [pushCurrentEnvelope]);
+  }, [pushCurrentEnvelope, storage]);
 
-  // Inactivity & tab-hidden auto-lock
+  // Inactivity & optional tab-hidden auto-lock (defaults to OFF on minimize/tab switch)
   useEffect(() => {
     if (state !== 'ready' || !doc) return;
     const bump = () => {
-      lastActivityRef.current = Date.now();
+      const now = Date.now();
+      lastActivityRef.current = now;
+      if (dekRef.current && now - lastSessionTouchRef.current > 60_000) {
+        void persistSession(dekRef.current, doc, cloudUserRef.current);
+      }
     };
     const events = ['pointerdown', 'keydown', 'scroll', 'touchstart'];
     for (const ev of events) window.addEventListener(ev, bump, { passive: true });
 
     const interval = window.setInterval(() => {
       const idleMs = Date.now() - lastActivityRef.current;
-      if (idleMs > doc.security.autoLockMinutes * 60_000) {
+      const limitMinutes = Math.max(doc.security.autoLockMinutes || 480, 1);
+      if (idleMs > limitMinutes * 60_000) {
         lockVault();
       }
-    }, 15_000);
+    }, 30_000);
 
     const onVisibility = () => {
-      if (document.hidden && doc.security.lockOnHidden) {
+      if (document.hidden && lockOnHidden) {
         lockVault();
       }
     };
@@ -211,7 +320,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [state, doc, lockVault]);
+  }, [state, doc, lockOnHidden, lockVault, persistSession]);
 
   const persistDoc = useCallback(
     async (next: VaultDocument) => {
@@ -281,6 +390,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         );
         await storage.setHeader(header);
         await storage.saveDocument(dek, initial);
+        await persistSession(dek, initial, null);
         headerRef.current = header;
         dekRef.current = dek;
         lastActivityRef.current = Date.now();
@@ -294,7 +404,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setBusy(false);
       }
     },
-    [storage, notify],
+    [storage, notify, persistSession],
   );
 
   const unlockVault = useCallback(
@@ -307,6 +417,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         const dek = await unlockDek(header, passphrase);
         const loaded = (await storage.loadDocument(dek)) ?? createEmptyVault();
         const loadedCards = await storage.loadAllCards(dek);
+        await persistSession(dek, loaded, null);
         dekRef.current = dek;
         lastActivityRef.current = Date.now();
         setDoc(loaded);
@@ -320,7 +431,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setBusy(false);
       }
     },
-    [storage, notify],
+    [storage, notify, persistSession],
   );
 
   const unlockWithBiometric = useCallback(async () => {
@@ -375,6 +486,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         const finalDoc = { ...restoredDoc, auditLog: nextLog };
         await storage.setHeader(header);
         await storage.saveDocument(dek, finalDoc);
+        await persistSession(dek, finalDoc, cloudUserRef.current);
         headerRef.current = header;
         dekRef.current = dek;
         lastActivityRef.current = Date.now();
@@ -387,7 +499,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setBusy(false);
       }
     },
-    [storage, notify],
+    [storage, notify, persistSession],
   );
 
   const changePassphrase = useCallback(
@@ -566,6 +678,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         dekRef.current = finalDek;
         docRef.current = finalDoc;
         lastActivityRef.current = Date.now();
+        await persistSession(finalDek, finalDoc, user);
         setCloudUser(user);
         setDoc(finalDoc);
         setCards(mergedCards);
@@ -583,7 +696,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setBusy(false);
       }
     },
-    [storage, notify],
+    [storage, notify, persistSession],
   );
 
   const syncNow = useCallback(async () => {
@@ -736,6 +849,8 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     toast,
     privacyMode,
     setPrivacyMode,
+    lockOnHidden,
+    setLockOnHidden,
     biometricAvailable,
     biometricEnabled: Boolean(biometricCredentialId),
     cloudConfig,

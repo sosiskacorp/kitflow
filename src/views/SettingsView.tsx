@@ -23,6 +23,8 @@ interface SettingsViewProps {
   doc: VaultDocument;
   biometricAvailable: boolean;
   biometricEnabled: boolean;
+  lockOnHidden: boolean;
+  onSetLockOnHidden: (val: boolean) => void;
   cloudUser: CloudUser | null;
   syncStatus: SyncStatus;
   lastSyncedAt: string | null;
@@ -44,6 +46,8 @@ export function SettingsView({
   doc,
   biometricAvailable,
   biometricEnabled,
+  lockOnHidden,
+  onSetLockOnHidden,
   cloudUser,
   syncStatus,
   lastSyncedAt,
@@ -256,13 +260,8 @@ export function SettingsView({
           <label className="row-inline" style={{ fontSize: 12.5 }}>
             <input
               type="checkbox"
-              checked={doc.security.lockOnHidden}
-              onChange={(e) =>
-                void onUpdateDoc((prev) => ({
-                  ...prev,
-                  security: { ...prev.security, lockOnHidden: e.target.checked },
-                }))
-              }
+              checked={lockOnHidden}
+              onChange={(e) => onSetLockOnHidden(e.target.checked)}
             />
             <span>Блокировать вход при сворачивании вкладки</span>
           </label>

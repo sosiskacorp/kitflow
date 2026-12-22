@@ -111,6 +111,10 @@ async function run() {
     await page.getByRole('button', { name: 'Проверить целостность' }).click();
     await page.getByText(/Цепочка валидна/).waitFor({ state: 'visible', timeout: 5000 });
 
+    // 6b. Verify page reload (F5) preserves session without re-prompting for password
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.locator('table').first().waitFor({ state: 'visible', timeout: 10000 });
+
     // 7. Lock session with Alt+L & verify login screen returns
     await page.keyboard.press('Alt+l');
     await page.getByRole('button', { name: 'Войти', exact: true }).waitFor({ state: 'visible', timeout: 5000 });

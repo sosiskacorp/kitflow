@@ -187,6 +187,17 @@ export async function cloudSignOut(config: FirebaseCloudConfig): Promise<void> {
   await signOut(auth);
 }
 
+/** Restores the currently authenticated Firebase user across page reloads (no sign-in prompt). */
+export async function cloudRestoreCurrentUser(
+  config: FirebaseCloudConfig,
+): Promise<CloudUser | null> {
+  const { auth } = getFirebaseServices(config);
+  await auth.authStateReady();
+  const u = auth.currentUser;
+  if (!u) return null;
+  return { uid: u.uid, email: u.email ?? '' };
+}
+
 export async function cloudPullEncryptedVault(
   config: FirebaseCloudConfig,
   uid: string,
