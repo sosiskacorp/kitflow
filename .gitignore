@@ -19,3 +19,5 @@ public/ocr/
 .vscode/
 .DS_Store
 Thumbs.db
+
+*.traineddata
