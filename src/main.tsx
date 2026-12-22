@@ -3,6 +3,15 @@ import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import './styles/app.css';
 
+// Self-heal once if a stale cached HTML references an old dynamic chunk hash
+window.addEventListener('vite:preloadError', (event) => {
+  const key = 'kitflow-preload-reloaded-1.3.2';
+  if (sessionStorage.getItem(key)) return;
+  event.preventDefault();
+  sessionStorage.setItem(key, '1');
+  window.location.reload();
+});
+
 // Only reload when an EXISTING Service Worker is replaced by a newer release
 if ('serviceWorker' in navigator) {
   const hadController = Boolean(navigator.serviceWorker.controller);

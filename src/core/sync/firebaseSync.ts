@@ -1,3 +1,14 @@
+import { getApps, initializeApp } from 'firebase/app';
+import { getAuth, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  getFirestore,
+  setDoc,
+} from 'firebase/firestore';
 import type { EncryptedEnvelope, VaultHeader } from '../domain/schema';
 
 export interface FirebaseCloudConfig {
@@ -123,13 +134,8 @@ export function normalizeLoginToEmail(login: string): string {
   return cleaned.includes('@') ? cleaned : `${cleaned}@kitflow.local`;
 }
 
-// Lazily initialized Firebase singletons (never imported in local-only mode)
-async function getFirebaseServices(config: FirebaseCloudConfig) {
-  const [{ initializeApp, getApps }, { getAuth }, { getFirestore }] = await Promise.all([
-    import('firebase/app'),
-    import('firebase/auth'),
-    import('firebase/firestore'),
-  ]);
+// Lazily initialized Firebase app singletons (zero network calls until used)
+function getFirebaseServices(config: FirebaseCloudConfig) {
   const appName = `kitflow-${config.projectId}`;
   const existing = getApps().find((a) => a.name === appName);
   const app = existing ?? initializeApp(config, appName);
@@ -167,8 +173,7 @@ export async function cloudSignIn(
   if (!email) throw new Error('Введите логин или email.');
   if (!password) throw new Error('Введите пароль.');
 
-  const { auth } = await getFirebaseServices(config);
-  const { signInWithEmailAndPassword } = await import('firebase/auth');
+  const { auth } = getFirebaseServices(config);
   try {
     const cred = await signInWithEmailAndPassword(auth, email, password);
     return { uid: cred.user.uid, email: cred.user.email ?? email };
@@ -178,8 +183,7 @@ export async function cloudSignIn(
 }
 
 export async function cloudSignOut(config: FirebaseCloudConfig): Promise<void> {
-  const { auth } = await getFirebaseServices(config);
-  const { signOut } = await import('firebase/auth');
+  const { auth } = getFirebaseServices(config);
   await signOut(auth);
 }
 
@@ -187,8 +191,7 @@ export async function cloudPullEncryptedVault(
   config: FirebaseCloudConfig,
   uid: string,
 ): Promise<RemoteEncryptedVault | null> {
-  const { db } = await getFirebaseServices(config);
-  const { doc, getDoc } = await import('firebase/firestore');
+  const { db } = getFirebaseServices(config);
   const snap = await getDoc(doc(db, 'users', uid, 'vault', 'main'));
   if (!snap.exists()) return null;
   const data = snap.data() as Partial<RemoteEncryptedVault>;
@@ -233,8 +236,7 @@ export async function cloudPushEncryptedVault(
     ciphertext: payload.envelope.ciphertext,
   };
 
-  const { db } = await getFirebaseServices(config);
-  const { doc, setDoc } = await import('firebase/firestore');
+  const { db } = getFirebaseServices(config);
   await setDoc(doc(db, 'users', uid, 'vault', 'main'), {
     v: 1,
     updatedAt: payload.updatedAt,
@@ -254,8 +256,7 @@ export async function cloudPullAllCards(
   config: FirebaseCloudConfig,
   uid: string,
 ): Promise<RemoteEncryptedCard[]> {
-  const { db } = await getFirebaseServices(config);
-  const { collection, getDocs } = await import('firebase/firestore');
+  const { db } = getFirebaseServices(config);
   const snap = await getDocs(collection(db, 'users', uid, 'cards'));
   const out: RemoteEncryptedCard[] = [];
   snap.forEach((docSnap) => {
@@ -287,8 +288,7 @@ export async function cloudPushCard(
   if (envelope.ciphertext.length > 195_000) {
     throw new Error('Карточка товара слишком большая (попробуйте изображение меньшего размера).');
   }
-  const { db } = await getFirebaseServices(config);
-  const { doc, setDoc } = await import('firebase/firestore');
+  const { db } = getFirebaseServices(config);
   await setDoc(doc(db, 'users', uid, 'cards', cardId), {
     v: 1,
     updatedAt,
@@ -307,7 +307,6 @@ export async function cloudDeleteCard(
   uid: string,
   cardId: string,
 ): Promise<void> {
-  const { db } = await getFirebaseServices(config);
-  const { doc, deleteDoc } = await import('firebase/firestore');
+  const { db } = getFirebaseServices(config);
   await deleteDoc(doc(db, 'users', uid, 'cards', cardId));
 }
