@@ -13,9 +13,12 @@ import {
   verifyBiometricPasskey,
 } from '../core/crypto/webauthn';
 import { createDemoVault, createEmptyVault } from '../core/domain/factory';
-import type { VaultDocument, VaultHeader } from '../core/domain/schema';
+import type { ProductCard, VaultDocument, VaultHeader } from '../core/domain/schema';
 import {
+  cloudDeleteCard,
+  cloudPullAllCards,
   cloudPullEncryptedVault,
+  cloudPushCard,
   cloudPushEncryptedVault,
   cloudSignIn,
   cloudSignOut,
@@ -52,6 +55,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
   });
   const [cloudConfig] = useState<FirebaseCloudConfig | null>(() => loadCloudConfig());
   const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
+  const [cards, setCards] = useState<Record<string, ProductCard>>({});
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('local');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -137,30 +141,43 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setSyncStatus('error');
         setSyncError(err instanceof Error ? err.message : 'Ошибка синхронизации');
       });
-    }, 1500);
+    }, 500);
   }, [pushCurrentEnvelope]);
 
   const lockVault = useCallback(() => {
+    const cfg = cloudConfigRef.current;
+    const user = cloudUserRef.current;
+    const hadPendingPush = pushTimerRef.current !== null;
     if (pushTimerRef.current !== null) {
       window.clearTimeout(pushTimerRef.current);
       pushTimerRef.current = null;
     }
-    const cfg = cloudConfigRef.current;
-    const user = cloudUserRef.current;
-    if (cfg && user) {
-      void cloudSignOut(cfg).catch(() => {
-        // Ignore network errors on sign-out
-      });
+    const finalize = () => {
+      if (cfg && user) {
+        void cloudSignOut(cfg).catch(() => {
+          // Ignore network errors on sign-out
+        });
+      }
+      dekRef.current = null;
+      sessionPassphraseHintRef.current = null;
+      setCloudUser(null);
+      setCards({});
+      setSyncStatus('local');
+      setSyncError(null);
+      setDoc(null);
+      setError(null);
+      setState(headerRef.current ? 'unlock' : 'create');
+    };
+    if (hadPendingPush && cfg && user && dekRef.current && headerRef.current) {
+      void pushCurrentEnvelope(cfg, user)
+        .catch(() => {
+          // Keep encrypted copy safely in IndexedDB even if offline
+        })
+        .finally(finalize);
+    } else {
+      finalize();
     }
-    dekRef.current = null;
-    sessionPassphraseHintRef.current = null;
-    setCloudUser(null);
-    setSyncStatus('local');
-    setSyncError(null);
-    setDoc(null);
-    setError(null);
-    setState(headerRef.current ? 'unlock' : 'create');
-  }, []);
+  }, [pushCurrentEnvelope]);
 
   // Inactivity & tab-hidden auto-lock
   useEffect(() => {
@@ -205,6 +222,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     async (
       updater: (prev: VaultDocument) => VaultDocument,
       audit?: { action: string; entityType: string; entityId: string; summary: string },
+      options?: { immediate?: boolean },
     ) => {
       if (!doc || !dekRef.current) return;
       let next = updater(doc);
@@ -222,9 +240,25 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       setDoc(next);
       docRef.current = next;
       await persistDoc(next);
-      scheduleCloudPush();
+      if (options?.immediate && cloudConfigRef.current && cloudUserRef.current) {
+        if (pushTimerRef.current !== null) {
+          window.clearTimeout(pushTimerRef.current);
+          pushTimerRef.current = null;
+        }
+        setSyncStatus('syncing');
+        try {
+          await pushCurrentEnvelope(cloudConfigRef.current, cloudUserRef.current);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Ошибка синхронизации';
+          setSyncStatus('error');
+          setSyncError(msg);
+          notify(msg);
+        }
+      } else {
+        scheduleCloudPush();
+      }
     },
-    [doc, persistDoc, scheduleCloudPush],
+    [doc, persistDoc, pushCurrentEnvelope, scheduleCloudPush, notify],
   );
 
   const createVault = useCallback(
@@ -268,9 +302,11 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       try {
         const dek = await unlockDek(header, passphrase);
         const loaded = (await storage.loadDocument(dek)) ?? createEmptyVault();
+        const loadedCards = await storage.loadAllCards(dek);
         dekRef.current = dek;
         lastActivityRef.current = Date.now();
         setDoc(loaded);
+        setCards(loadedCards);
         setPrivacyMode(loaded.security.privacyModeDefault);
         setState('ready');
         notify('Вход выполнен');
@@ -487,12 +523,34 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
           }
         }
 
+        // Load local encrypted product cards & merge with cloud cards
+        const localCards = await storage.loadAllCards(finalDek);
+        const mergedCards: Record<string, ProductCard> = { ...localCards };
+        try {
+          const remoteCards = await cloudPullAllCards(cfg, user.uid);
+          for (const rc of remoteCards) {
+            try {
+              const decoded = await decryptJson<ProductCard>(finalDek, rc.envelope, `cards:${rc.id}:v1`);
+              const existing = mergedCards[rc.id];
+              if (!existing || Date.parse(decoded.updatedAt) > Date.parse(existing.updatedAt)) {
+                mergedCards[rc.id] = decoded;
+                await storage.saveCard(finalDek, decoded);
+              }
+            } catch {
+              // Skip unreadable remote card
+            }
+          }
+        } catch {
+          // Cards subcollection may not exist yet or rules still propagating
+        }
+
         headerRef.current = finalHeader;
         dekRef.current = finalDek;
         docRef.current = finalDoc;
         lastActivityRef.current = Date.now();
         setCloudUser(user);
         setDoc(finalDoc);
+        setCards(mergedCards);
         setPrivacyMode(finalDoc.security.privacyModeDefault);
         setLastSyncedAt(new Date().toISOString());
         setSyncStatus('synced');
@@ -533,6 +591,27 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       docRef.current = nextDoc;
       await storage.saveDocument(dek, nextDoc);
       await pushCurrentEnvelope(cfg, user);
+      // Sync encrypted product cards too
+      const localCards = await storage.loadAllCards(dek);
+      const mergedCards: Record<string, ProductCard> = { ...localCards };
+      try {
+        const remoteCards = await cloudPullAllCards(cfg, user.uid);
+        for (const rc of remoteCards) {
+          try {
+            const decoded = await decryptJson<ProductCard>(dek, rc.envelope, `cards:${rc.id}:v1`);
+            const existing = mergedCards[rc.id];
+            if (!existing || Date.parse(decoded.updatedAt) > Date.parse(existing.updatedAt)) {
+              mergedCards[rc.id] = decoded;
+              await storage.saveCard(dek, decoded);
+            }
+          } catch {
+            // Skip unreadable card
+          }
+        }
+      } catch {
+        // Ignore if cards rules not ready yet
+      }
+      setCards(mergedCards);
       notify('Синхронизация завершена');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Ошибка синхронизации';
@@ -542,9 +621,52 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     }
   }, [storage, pushCurrentEnvelope, notify]);
 
+  const saveProductCard = useCallback(
+    async (card: ProductCard) => {
+      const dek = dekRef.current;
+      if (!dek) throw new Error('Сессия заблокирована');
+      const stamped: ProductCard = { ...card, updatedAt: new Date().toISOString() };
+      const env = await storage.saveCard(dek, stamped);
+      setCards((prev) => ({ ...prev, [stamped.id]: stamped }));
+      const cfg = cloudConfigRef.current;
+      const user = cloudUserRef.current;
+      if (cfg && user) {
+        try {
+          await cloudPushCard(cfg, user.uid, stamped.id, stamped.updatedAt, env);
+        } catch (err) {
+          notify(err instanceof Error ? err.message : 'Карточка сохранена локально (облако недоступно)');
+          return;
+        }
+      }
+      notify('Карточка товара сохранена');
+    },
+    [storage, notify],
+  );
+
+  const deleteProductCard = useCallback(
+    async (cardId: string) => {
+      await storage.deleteCard(cardId);
+      setCards((prev) => {
+        const next = { ...prev };
+        delete next[cardId];
+        return next;
+      });
+      const cfg = cloudConfigRef.current;
+      const user = cloudUserRef.current;
+      if (cfg && user) {
+        void cloudDeleteCard(cfg, user.uid, cardId).catch(() => {
+          // Ignore cloud delete error
+        });
+      }
+      notify('Карточка удалена');
+    },
+    [storage, notify],
+  );
+
   return {
     state,
     doc,
+    cards,
     busy,
     error,
     toast,
@@ -572,5 +694,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     destroyVaultCompletely,
     putEncryptedAttachment,
     getEncryptedAttachment,
+    saveProductCard,
+    deleteProductCard,
   };
 }

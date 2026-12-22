@@ -86,6 +86,7 @@ export const LineItemSchema = z.object({
   note: z.string().optional(),
   checkStock: z.boolean().optional(),
   overrideSupplierId: z.string().optional(),
+  ticketNo: z.string().optional(), // Номер заявки с хелпдеска (HD)
   // Procurement / Journal fields
   supplierId: z.string().optional(),
   requestedDate: z.string().optional(), // YYYY-MM-DD
@@ -148,11 +149,24 @@ export const LimitSettingsSchema = z.object({
 export type LimitSettings = z.infer<typeof LimitSettingsSchema>;
 
 export const SecuritySettingsSchema = z.object({
-  autoLockMinutes: z.number().int().min(1).max(120).default(10),
-  lockOnHidden: z.boolean().default(true),
+  autoLockMinutes: z.number().int().min(1).max(240).default(60),
+  lockOnHidden: z.boolean().default(false),
   privacyModeDefault: z.boolean().default(false),
 });
 export type SecuritySettings = z.infer<typeof SecuritySettingsSchema>;
+
+export const ProductCardSchema = z.object({
+  id: z.string(),
+  normalizedName: z.string().min(1),
+  displayName: z.string().min(1),
+  article: z.string().optional(),
+  description: z.string().optional(),
+  specs: z.string().optional(),
+  sourceUrl: z.string().optional(),
+  imageDataUrl: z.string().optional(), // Compressed WebP/JPEG data URL (~15-30 KB)
+  updatedAt: z.string(),
+});
+export type ProductCard = z.infer<typeof ProductCardSchema>;
 
 export const AuditEntrySchema = z.object({
   seq: z.number().int().positive(),

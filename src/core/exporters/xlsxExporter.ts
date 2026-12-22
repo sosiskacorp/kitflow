@@ -27,6 +27,7 @@ export async function exportVaultToXlsx(doc: VaultDocument): Promise<Uint8Array>
     'Ед.',
     'Поставщик',
     'Примечание',
+    '№ заявки (HD)',
   ];
   const vvodRows = doc.items.map((it) => {
     const m = memoMap.get(it.memoId);
@@ -44,6 +45,7 @@ export async function exportVaultToXlsx(doc: VaultDocument): Promise<Uint8Array>
       sanitizeSpreadsheetCell(it.unit),
       sanitizeSpreadsheetCell(supName),
       sanitizeSpreadsheetCell(it.note ?? ''),
+      sanitizeSpreadsheetCell(it.ticketNo ?? m?.ovsNo ?? ''),
     ];
   });
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([vvodHeader, ...vvodRows]), 'Ввод заявок');
@@ -105,7 +107,7 @@ export async function exportVaultToXlsx(doc: VaultDocument): Promise<Uint8Array>
     const supName = match.effectiveSupplierId ? supMap.get(match.effectiveSupplierId)?.name ?? '' : '';
     return [
       m?.seqNo ?? i + 1,
-      sanitizeSpreadsheetCell(m?.ovsNo ?? ''),
+      sanitizeSpreadsheetCell(it.ticketNo ?? m?.ovsNo ?? ''),
       sanitizeSpreadsheetCell(m?.number ?? ''),
       sanitizeSpreadsheetCell(formatRuDate(m?.date)),
       sanitizeSpreadsheetCell(m?.department ?? ''),

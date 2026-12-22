@@ -28,6 +28,7 @@ interface ImportViewProps {
   onUpdateDoc: (
     updater: (prev: VaultDocument) => VaultDocument,
     audit?: { action: string; entityType: string; entityId: string; summary: string },
+    options?: { immediate?: boolean },
   ) => Promise<void>;
   onPutAttachment: (id: string, bytes: Uint8Array) => Promise<void>;
   onNotify: (msg: string) => void;
@@ -71,6 +72,7 @@ export function ImportView({
             entityId: file.name,
             summary: `Импортирована книга ${file.name}: поставщиков ${stats.suppliersCount}, правил ${stats.rulesCount}, СЗ ${stats.memosCount}, активных ${stats.activeItemsCount}`,
           },
+          { immediate: true },
         );
         setProgress(null);
         onNotify(

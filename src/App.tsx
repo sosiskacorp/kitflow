@@ -173,6 +173,9 @@ export function App() {
             <Lock size={16} />
             <span>Выйти</span>
           </button>
+          <div className="muted" style={{ fontSize: 10.5, padding: '2px 12px 0' }}>
+            KitFlow v1.3.0
+          </div>
         </div>
       </aside>
 
@@ -236,7 +239,10 @@ export function App() {
           {tab === 'requests' && (
             <RequestsView
               doc={doc}
+              cards={vault.cards}
               onUpdateDoc={vault.updateDoc}
+              onSaveCard={vault.saveProductCard}
+              onDeleteCard={vault.deleteProductCard}
               onNotify={vault.notify}
               onGetAttachment={vault.getEncryptedAttachment}
               onNavigate={(t) => setTab(t as TabId)}

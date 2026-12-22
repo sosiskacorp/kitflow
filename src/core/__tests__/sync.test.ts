@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createDemoVault, createEmptyVault } from '../domain/factory';
+import { normalizeProductName, parseClippedProduct } from '../domain/productCards';
+import { exportVaultToXlsx } from '../exporters/xlsxExporter';
+import { importWorkbookXlsx } from '../parsers/xlsxImporter';
 import {
   normalizeLoginToEmail,
   parseFirebaseConfigInput,
@@ -132,5 +135,32 @@ describe('Cloud Sync & Merge Core', () => {
     expect(normalizeLoginToEmail('MyAdmin')).toBe('myadmin@kitflow.local');
     expect(normalizeLoginToEmail('User@Example.COM ')).toBe('user@example.com');
     expect(normalizeLoginToEmail('   ')).toBe('');
+  });
+
+  it('normalizes product names across sizes and parses bookmarklet JSON', () => {
+    expect(normalizeProductName('Куртка зимняя (р. 52-54/170-176)')).toBe('куртка зимняя');
+    expect(normalizeProductName('Перчатки нитриловые р. 9')).toBe('перчатки нитриловые');
+
+    const clipped = parseClippedProduct(
+      JSON.stringify({
+        title: 'Перчатки Pro',
+        article: 'ART-99',
+        description: 'Защита от истирания',
+        image: 'https://example.com/img.webp',
+        url: 'https://example.com/product/99',
+      }),
+    );
+    expect(clipped?.article).toBe('ART-99');
+    expect(clipped?.sourceUrl).toBe('https://example.com/product/99');
+    expect(clipped?.imageDataUrl).toBe('https://example.com/img.webp');
+    expect(parseClippedProduct('https://example.com/item')?.sourceUrl).toBe('https://example.com/item');
+  });
+
+  it('round-trips helpdesk ticketNo through XLSX export/import', async () => {
+    const demo = createDemoVault();
+    demo.items[0] = { ...demo.items[0], ticketNo: 'HD-77441' };
+    const xlsxBytes = await exportVaultToXlsx(demo);
+    const { doc: imported } = await importWorkbookXlsx(xlsxBytes, 'roundtrip.xlsx');
+    expect(imported.items.some((it) => it.ticketNo === 'HD-77441')).toBe(true);
   });
 });

@@ -32,7 +32,7 @@ export function JournalView({ doc, onUpdateDoc }: JournalViewProps) {
         if (!q) return true;
         const m = memoMap.get(it.memoId);
         const s = it.supplierId ? supMap.get(it.supplierId) : undefined;
-        return [m?.number, m?.department, it.name, it.invoiceNo, it.contractSpec, it.updNo, s?.name, it.journalComment]
+        return [m?.number, m?.department, m?.ovsNo, it.ticketNo, it.name, it.invoiceNo, it.contractSpec, it.updNo, s?.name, it.journalComment]
           .filter(Boolean)
           .join(' ')
           .toLowerCase()
@@ -107,7 +107,14 @@ export function JournalView({ doc, onUpdateDoc }: JournalViewProps) {
               return (
                 <tr key={it.id} className={it.status === 'partial_received' ? 'row-warn' : ''}>
                   <td style={{ whiteSpace: 'nowrap' }}>
-                    <div style={{ fontWeight: 600 }}>{m?.number ?? 'б/н'}</div>
+                    <div className="row-inline" style={{ gap: 5 }}>
+                      <span style={{ fontWeight: 600 }}>{m?.number ?? 'б/н'}</span>
+                      {(it.ticketNo || m?.ovsNo) && (
+                        <span className="hd-chip" style={{ cursor: 'default' }}>
+                          HD {it.ticketNo || m?.ovsNo}
+                        </span>
+                      )}
+                    </div>
                     <div className="muted" style={{ fontSize: 11 }}>
                       {formatRuDate(m?.date)} {m?.department ? `· ${m.department}` : ''}
                     </div>

@@ -26,8 +26,20 @@ rules_version = '2';
 //       - aad: string (required, 1..256 chars)
 //       - ciphertext: string (required, 1..900000 chars, base64; bounded below 1 MiB doc limit)
 //
-// Note: No PII or plaintext business data is stored in Firestore; the vault payload
-// is encrypted client-side before upload. Access is strictly owner-only.
+// Collection: /users/{userId}/cards/{cardId}
+// Document ID: deterministic card ID (1..64 chars, e.g. 'card_<16-hex>')
+// Fields:
+//   - v: int (required, must equal 1) - document format version
+//   - updatedAt: string (required, 1..64 chars) - ISO 8601 sync timestamp
+//   - envelope: map (required, strict keys) - AES-256-GCM encrypted compressed product card
+//       - v: int (optional, if present must equal 1)
+//       - alg: string (required, must equal 'AES-256-GCM')
+//       - iv: string (required, 1..128 chars, base64)
+//       - aad: string (required, 1..256 chars)
+//       - ciphertext: string (required, 1..200000 chars, base64; bounded below 200 KB)
+//
+// Note: No PII or plaintext business data is stored in Firestore; the vault and card
+// payloads are encrypted client-side before upload. Access is strictly owner-only.
 //
 // ===============================================================
 
@@ -108,6 +120,18 @@ service cloud.firestore {
         isValidEnvelope(data.envelope);
     }
 
+    // Domain validator for encrypted product card documents (create and update)
+    function isValidCardDoc(data) {
+      let fields = ['v', 'updatedAt', 'envelope'];
+      return data.keys().hasAll(fields) &&
+        data.keys().hasOnly(fields) &&
+        data.v is int &&
+        data.v == 1 &&
+        isBoundedString(data.updatedAt, 1, 64) &&
+        isValidEnvelope(data.envelope) &&
+        data.envelope.ciphertext.size() <= 200000;
+    }
+
     // ===============================================================
     // Collections
     // ===============================================================
@@ -117,6 +141,14 @@ service cloud.firestore {
       allow read: if isOwner(userId);
       allow create, update: if isOwner(userId) && isValidVaultDoc(request.resource.data);
       allow delete: if isOwner(userId);
+    }
+
+    // Encrypted product cards subcollection per authenticated user
+    match /users/{userId}/cards/{cardId} {
+      allow read, delete: if isOwner(userId);
+      allow create, update: if isOwner(userId) &&
+        cardId.size() >= 1 && cardId.size() <= 64 &&
+        isValidCardDoc(request.resource.data);
     }
 
     // Default deny everything else

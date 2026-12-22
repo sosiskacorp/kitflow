@@ -14,6 +14,8 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
+import { ProductCardDrawer } from '../components/ProductCardDrawer';
+import { normalizeProductName } from '../core/domain/productCards';
 import {
   formatRuDate,
   ITEM_STATUSES,
@@ -23,6 +25,7 @@ import {
   UNIT_OPTIONS,
   type ItemStatus,
   type LineItem,
+  type ProductCard,
   type RequestMemo,
   type Supplier,
   type VaultDocument,
@@ -32,10 +35,14 @@ import { importWorkbookXlsx } from '../core/parsers/xlsxImporter';
 
 interface RequestsViewProps {
   doc: VaultDocument;
+  cards: Record<string, ProductCard>;
   onUpdateDoc: (
     updater: (prev: VaultDocument) => VaultDocument,
     audit?: { action: string; entityType: string; entityId: string; summary: string },
+    options?: { immediate?: boolean },
   ) => Promise<void>;
+  onSaveCard: (card: ProductCard) => Promise<void>;
+  onDeleteCard: (cardId: string) => Promise<void>;
   onNotify: (msg: string) => void;
   onGetAttachment: (id: string) => Promise<Uint8Array | null>;
   onNavigate?: (tab: string) => void;
@@ -76,7 +83,10 @@ const PAGE_STEP = 30;
 
 export function RequestsView({
   doc,
+  cards,
   onUpdateDoc,
+  onSaveCard,
+  onDeleteCard,
   onNotify,
   onGetAttachment,
   onNavigate,
@@ -92,9 +102,20 @@ export function RequestsView({
   const [listLimit, setListLimit] = useState<number>(PAGE_STEP);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkStatus, setBulkStatus] = useState<ItemStatus>('requested');
-  const [editingCell, setEditingCell] = useState<{ itemId: string; field: 'status' | 'supplier' } | null>(null);
+  const [bulkTicketNo, setBulkTicketNo] = useState('');
+  const [editingCell, setEditingCell] = useState<{ itemId: string; field: 'status' | 'supplier' | 'ticket' } | null>(null);
+  const [ticketDraft, setTicketDraft] = useState('');
+  const [drawerItem, setDrawerItem] = useState<LineItem | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [importingXlsx, setImportingXlsx] = useState(false);
+
+  const cardsByNormalizedName = useMemo(() => {
+    const m = new Map<string, ProductCard>();
+    for (const c of Object.values(cards)) {
+      m.set(c.normalizedName, c);
+    }
+    return m;
+  }, [cards]);
 
   // New memo / item modal state
   const [newMemoNo, setNewMemoNo] = useState('');
@@ -152,6 +173,8 @@ export function RequestsView({
         const hay = [
           memo?.number,
           memo?.department,
+          memo?.ovsNo,
+          it.ticketNo,
           it.name,
           it.size,
           it.recipient,
@@ -290,6 +313,7 @@ export function RequestsView({
           entityId: file.name,
           summary: `Импортирована книга ${file.name}: поставщиков ${stats.suppliersCount}, правил ${stats.rulesCount}, СЗ ${stats.memosCount}, активных ${stats.activeItemsCount}`,
         },
+        { immediate: true },
       );
       setQuickFilter(stats.activeItemsCount > 0 ? 'to_order' : 'all');
       setExpandedGroups({});
@@ -329,6 +353,50 @@ export function RequestsView({
     );
     setSelectedIds(new Set());
     onNotify(`Обновлён статус для ${count} поз.`);
+  };
+
+  const applyBulkTicketNo = async () => {
+    const val = bulkTicketNo.trim();
+    if (selectedIds.size === 0 || !val) return;
+    const count = selectedIds.size;
+    await onUpdateDoc(
+      (prev) => ({
+        ...prev,
+        items: prev.items.map((it) =>
+          selectedIds.has(it.id)
+            ? { ...it, ticketNo: val, updatedAt: new Date().toISOString() }
+            : it,
+        ),
+      }),
+      {
+        action: 'BULK_TICKET_UPDATE',
+        entityType: 'line_item',
+        entityId: `batch:${count}`,
+        summary: `Проставлен № HD «${val}» для ${count} поз.`,
+      },
+    );
+    setBulkTicketNo('');
+    setSelectedIds(new Set());
+    onNotify(`№ HD «${val}» проставлен для ${count} поз.`);
+  };
+
+  const handleUpdateTicketNo = async (itemId: string, ticketNo: string) => {
+    setEditingCell(null);
+    const val = ticketNo.trim() || undefined;
+    await onUpdateDoc(
+      (prev) => ({
+        ...prev,
+        items: prev.items.map((it) =>
+          it.id === itemId ? { ...it, ticketNo: val, updatedAt: new Date().toISOString() } : it,
+        ),
+      }),
+      {
+        action: 'ITEM_TICKET_CHANGE',
+        entityType: 'line_item',
+        entityId: itemId,
+        summary: val ? `Указан № HD «${val}»` : '№ HD очищен',
+      },
+    );
   };
 
   const handleRowStatus = async (itemId: string, nextStatus: ItemStatus) => {
@@ -559,10 +627,52 @@ export function RequestsView({
                   )}
 
                   <td>
-                    <div className="item-name">{it.name}</div>
-                    {(it.size || it.recipient || it.checkStock || it.note) && (
-                      <div className="item-meta">
-                        {it.size && <span className="meta-chip">р. {it.size}</span>}
+                    {(() => {
+                      const card = cardsByNormalizedName.get(normalizeProductName(it.name));
+                      const displayTicket = it.ticketNo || memo?.ovsNo || '';
+                      const isEditingTicket = editingCell?.itemId === it.id && editingCell.field === 'ticket';
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            className="item-title-btn"
+                            title="Открыть карточку товара (фото, описание, № HD)"
+                            onClick={() => setDrawerItem(it)}
+                          >
+                            {card?.imageDataUrl && (
+                              <img src={card.imageDataUrl} alt="" className="thumb-mini" />
+                            )}
+                            <span>{it.name}</span>
+                          </button>
+                          <div className="item-meta">
+                            {isEditingTicket ? (
+                              <input
+                                autoFocus
+                                className="input"
+                                style={{ width: 120, padding: '1px 6px', fontSize: 11.5 }}
+                                value={ticketDraft}
+                                placeholder="№ HD"
+                                onChange={(e) => setTicketDraft(e.target.value)}
+                                onBlur={() => void handleUpdateTicketNo(it.id, ticketDraft)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') void handleUpdateTicketNo(it.id, ticketDraft);
+                                  if (e.key === 'Escape') setEditingCell(null);
+                                }}
+                              />
+                            ) : (
+                              <button
+                                type="button"
+                                className={`hd-chip ${displayTicket ? '' : 'empty'}`}
+                                title="Нажмите, чтобы указать № заявки с хелпдеска (ОВС)"
+                                onClick={() => {
+                                  setTicketDraft(displayTicket);
+                                  setEditingCell({ itemId: it.id, field: 'ticket' });
+                                }}
+                              >
+                                {displayTicket ? `HD ${displayTicket}` : '+ № HD'}
+                              </button>
+                            )}
+                            {it.size && <span className="meta-chip">р. {it.size}</span>}
                         {it.checkStock && <span className="meta-chip warn">Проверить склад</span>}
                         {it.recipient && <span className="pii">{it.recipient}</span>}
                         {it.note && (
@@ -571,7 +681,9 @@ export function RequestsView({
                           </span>
                         )}
                       </div>
-                    )}
+                        </>
+                      );
+                    })()}
                   </td>
 
                   <td className="num" style={{ textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 650 }}>
@@ -842,29 +954,48 @@ export function RequestsView({
         </div>
 
         {selectedIds.size > 0 && (
-          <div className="alert alert-info" style={{ alignItems: 'center' }}>
+          <div className="alert alert-info" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
             <CheckSquare size={16} />
             <span>
               Выбрано: <strong>{selectedIds.size}</strong>
             </span>
-            <select
-              className="select"
-              style={{ width: 220, marginLeft: 'auto' }}
-              value={bulkStatus}
-              onChange={(e) => setBulkStatus(e.target.value as ItemStatus)}
-            >
-              {ITEM_STATUSES.map((s) => (
-                <option key={s} value={s}>
-                  {STATUS_META[s].label}
-                </option>
-              ))}
-            </select>
-            <button className="btn btn-sm btn-primary" onClick={() => void applyBulkStatus()}>
-              Применить статус
-            </button>
-            <button className="btn btn-sm" onClick={() => setSelectedIds(new Set())}>
-              Сбросить
-            </button>
+            <div className="row-inline" style={{ marginLeft: 'auto', flexWrap: 'wrap', gap: 6 }}>
+              <input
+                className="input"
+                style={{ width: 130, padding: '4px 8px', fontSize: 12.5 }}
+                placeholder="№ HD..."
+                value={bulkTicketNo}
+                onChange={(e) => setBulkTicketNo(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void applyBulkTicketNo();
+                }}
+              />
+              <button
+                className="btn btn-sm"
+                disabled={!bulkTicketNo.trim()}
+                onClick={() => void applyBulkTicketNo()}
+              >
+                Проставить HD
+              </button>
+              <select
+                className="select"
+                style={{ width: 190 }}
+                value={bulkStatus}
+                onChange={(e) => setBulkStatus(e.target.value as ItemStatus)}
+              >
+                {ITEM_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {STATUS_META[s].label}
+                  </option>
+                ))}
+              </select>
+              <button className="btn btn-sm btn-primary" onClick={() => void applyBulkStatus()}>
+                Применить статус
+              </button>
+              <button className="btn btn-sm" onClick={() => setSelectedIds(new Set())}>
+                Сбросить
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -1083,6 +1214,17 @@ export function RequestsView({
             </form>
           </div>
         </div>
+      )}
+      {drawerItem && (
+        <ProductCardDrawer
+          item={drawerItem}
+          existingCard={cardsByNormalizedName.get(normalizeProductName(drawerItem.name))}
+          onClose={() => setDrawerItem(null)}
+          onSaveCard={onSaveCard}
+          onDeleteCard={onDeleteCard}
+          onUpdateTicketNo={handleUpdateTicketNo}
+          onNotify={onNotify}
+        />
       )}
     </>
   );

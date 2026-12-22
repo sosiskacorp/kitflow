@@ -242,3 +242,72 @@ export async function cloudPushEncryptedVault(
     envelope: cleanEnvelope,
   });
 }
+
+export interface RemoteEncryptedCard {
+  id: string;
+  v: 1;
+  updatedAt: string;
+  envelope: EncryptedEnvelope;
+}
+
+export async function cloudPullAllCards(
+  config: FirebaseCloudConfig,
+  uid: string,
+): Promise<RemoteEncryptedCard[]> {
+  const { db } = await getFirebaseServices(config);
+  const { collection, getDocs } = await import('firebase/firestore');
+  const snap = await getDocs(collection(db, 'users', uid, 'cards'));
+  const out: RemoteEncryptedCard[] = [];
+  snap.forEach((docSnap) => {
+    const data = docSnap.data() as Partial<RemoteEncryptedCard>;
+    if (
+      data.v === 1 &&
+      typeof data.updatedAt === 'string' &&
+      data.envelope &&
+      data.envelope.alg === 'AES-256-GCM'
+    ) {
+      out.push({
+        id: docSnap.id,
+        v: 1,
+        updatedAt: data.updatedAt,
+        envelope: data.envelope,
+      });
+    }
+  });
+  return out;
+}
+
+export async function cloudPushCard(
+  config: FirebaseCloudConfig,
+  uid: string,
+  cardId: string,
+  updatedAt: string,
+  envelope: EncryptedEnvelope,
+): Promise<void> {
+  if (envelope.ciphertext.length > 195_000) {
+    throw new Error('Карточка товара слишком большая (попробуйте изображение меньшего размера).');
+  }
+  const { db } = await getFirebaseServices(config);
+  const { doc, setDoc } = await import('firebase/firestore');
+  await setDoc(doc(db, 'users', uid, 'cards', cardId), {
+    v: 1,
+    updatedAt,
+    envelope: {
+      v: 1,
+      alg: 'AES-256-GCM',
+      iv: envelope.iv,
+      aad: envelope.aad,
+      ciphertext: envelope.ciphertext,
+    },
+  });
+}
+
+export async function cloudDeleteCard(
+  config: FirebaseCloudConfig,
+  uid: string,
+  cardId: string,
+): Promise<void> {
+  const { db } = await getFirebaseServices(config);
+  const { doc, deleteDoc } = await import('firebase/firestore');
+  await deleteDoc(doc(db, 'users', uid, 'cards', cardId));
+}

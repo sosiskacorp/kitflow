@@ -6,6 +6,7 @@ import {
 } from '../core/crypto/envelope';
 import type {
   EncryptedEnvelope,
+  ProductCard,
   VaultDocument,
   VaultHeader,
 } from '../core/domain/schema';
@@ -18,6 +19,9 @@ export interface VaultStorage {
   putAttachment(dek: CryptoKey, id: string, bytes: Uint8Array): Promise<void>;
   getAttachment(dek: CryptoKey, id: string): Promise<Uint8Array | null>;
   deleteAttachment(id: string): Promise<void>;
+  loadAllCards(dek: CryptoKey): Promise<Record<string, ProductCard>>;
+  saveCard(dek: CryptoKey, card: ProductCard): Promise<EncryptedEnvelope>;
+  deleteCard(cardId: string): Promise<void>;
   getRawEnvelope(): Promise<EncryptedEnvelope | null>;
   destroyVault(): Promise<void>;
 }
@@ -128,6 +132,47 @@ export const encryptedIndexedDbStore: VaultStorage = {
 
   deleteAttachment: (id: string) => idbDelete(STORE_ATTACHMENTS, id),
 
+  async loadAllCards(dek: CryptoKey): Promise<Record<string, ProductCard>> {
+    const db = await openVaultDb();
+    const entries = await new Promise<[string, EncryptedEnvelope][]>((resolve, reject) => {
+      const tx = db.transaction(STORE_ATTACHMENTS, 'readonly');
+      const store = tx.objectStore(STORE_ATTACHMENTS);
+      const out: [string, EncryptedEnvelope][] = [];
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve(out);
+          return;
+        }
+        const key = String(cursor.key);
+        if (key.startsWith('card:')) {
+          out.push([key.slice(5), cursor.value as EncryptedEnvelope]);
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    const cards: Record<string, ProductCard> = {};
+    for (const [id, env] of entries) {
+      try {
+        cards[id] = await decryptJson<ProductCard>(dek, env, `cards:${id}:v1`);
+      } catch {
+        // Skip unreadable card
+      }
+    }
+    return cards;
+  },
+
+  async saveCard(dek: CryptoKey, card: ProductCard): Promise<EncryptedEnvelope> {
+    const env = await encryptJson(dek, card, `cards:${card.id}:v1`);
+    await idbPut(STORE_ATTACHMENTS, `card:${card.id}`, env);
+    return env;
+  },
+
+  deleteCard: (cardId: string) => idbDelete(STORE_ATTACHMENTS, `card:${cardId}`),
+
   async destroyVault(): Promise<void> {
     const db = await openVaultDb();
     db.close();
@@ -174,6 +219,23 @@ export function createMemoryVaultStore(): VaultStorage {
     },
     async deleteAttachment(id) {
       attachments.delete(id);
+    },
+    async loadAllCards(dek) {
+      const out: Record<string, ProductCard> = {};
+      for (const [k, env] of attachments.entries()) {
+        if (!k.startsWith('card:')) continue;
+        const id = k.slice(5);
+        out[id] = await decryptJson<ProductCard>(dek, env, `cards:${id}:v1`);
+      }
+      return out;
+    },
+    async saveCard(dek, card) {
+      const env = await encryptJson(dek, card, `cards:${card.id}:v1`);
+      attachments.set(`card:${card.id}`, env);
+      return env;
+    },
+    async deleteCard(cardId) {
+      attachments.delete(`card:${cardId}`);
     },
     async destroyVault() {
       header = null;

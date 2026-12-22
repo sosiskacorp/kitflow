@@ -240,6 +240,17 @@ export async function importWorkbookXlsx(
     }
   }
   const startVvod = headerRowIdx >= 0 ? headerRowIdx + 1 : 4;
+  let hdColIdx = -1;
+  if (headerRowIdx >= 0) {
+    const hdr = vvodRows[headerRowIdx];
+    for (let c = 0; c < hdr.length; c++) {
+      const label = cellToString(hdr[c]).toLowerCase();
+      if (label.includes('hd') || label.includes('хелпдеск') || label.includes('овс')) {
+        hdColIdx = c;
+        break;
+      }
+    }
+  }
   for (let i = startVvod; i < vvodRows.length; i++) {
     const r = vvodRows[i];
     const no = cellToString(r[1]);
@@ -252,6 +263,7 @@ export async function importWorkbookXlsx(
     const statusRaw = cellToString(r[0]);
     const status = mapStatus(statusRaw);
     const note = cellToString(r[9]) || undefined;
+    const ticketNo = hdColIdx >= 0 ? cellToString(r[hdColIdx]) || undefined : undefined;
     const overrideSupName = cellToString(r[11]);
     const overrideSup = overrideSupName ? ensureSupplier(overrideSupName) : undefined;
     const memo = curMemo ?? getOrCreateMemo('б/н');
@@ -266,6 +278,7 @@ export async function importWorkbookXlsx(
       qty: qty > 0 ? qty : 1,
       unit: cellToString(r[8]) || 'шт.',
       note,
+      ticketNo,
       checkStock: Boolean(note && note.toLowerCase().includes('проверить склад')),
       overrideSupplierId: overrideSup?.id,
       supplierId: overrideSup?.id,
@@ -348,6 +361,7 @@ export async function importWorkbookXlsx(
         name: itemName,
         qty: qty > 0 ? qty : 1,
         unit: 'шт.',
+        ticketNo: jOvs,
         supplierId: sup?.id,
         requestedDate: zaprDate,
         totalAmount: totalAmount && totalAmount > 0 ? totalAmount : undefined,
