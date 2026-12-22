@@ -1,5 +1,5 @@
 import { isLikelyUpdText, matchUpdItemToVault, type ParsedUpdItem, type UpdMatchCandidate } from './updParser';
-import { roundMoney, type VaultDocument } from '../domain/schema';
+import { computeVatBreakdown, roundMoney, type VaultDocument } from '../domain/schema';
 
 export interface ParsedInvoiceItem {
   lineNo?: number;
@@ -8,8 +8,12 @@ export interface ParsedInvoiceItem {
   size?: string;
   unit: string;
   qty: number;
-  unitPrice?: number;
-  totalAmount?: number;
+  vatRate?: number; // 22, 20, 10, 7, 5, or 0 (Без НДС)
+  unitPriceExVat?: number;
+  sumExVat?: number;
+  vatAmount?: number;
+  unitPrice?: number; // Цена с НДС, ₽
+  totalAmount?: number; // Сумма с НДС, ₽
 }
 
 export interface ParsedInvoiceResult {
@@ -222,7 +226,26 @@ function extractMoneyList(tail: string): number[] {
  * 4) «Без НДС» (ИП / УСН) invoices
  * 5) Wrapped continuation lines for size/description & OCR borders (`[`, `]`, `|`)
  */
+function detectInvoiceVatRate(line: string, docDefaultRate: number): number {
+  if (/без\s+(?:налога\s*)?\(?ндс\)?/i.test(line)) return 0;
+  const m = /\b(22|20|10|7|5)\s*%/.exec(line);
+  if (m) return Number(m[1]);
+  return docDefaultRate;
+}
+
+function detectDocDefaultInvoiceVatRate(fullText: string): number {
+  const lower = fullText.toLowerCase();
+  if (/\b22\s*%/.test(lower)) return 22;
+  if (/\b20\s*%/.test(lower)) return 20;
+  if (/\b10\s*%/.test(lower)) return 10;
+  if (/\b7\s*%/.test(lower)) return 7;
+  if (/\b5\s*%/.test(lower)) return 5;
+  if (/без\s+(?:налога\s*)?\(?ндс\)?/.test(lower)) return 0;
+  return 22;
+}
+
 export function parseInvoiceItemsFromText(text: string): ParsedInvoiceItem[] {
+  const docDefaultVatRate = detectDocDefaultInvoiceVatRate(text);
   const lines = text
     .replace(/\r/g, '')
     .split('\n')
@@ -275,10 +298,10 @@ export function parseInvoiceItemsFromText(text: string): ParsedInvoiceItem[] {
       continue;
     }
 
-    // Rightmost monetary value is ALWAYS the line total (with VAT if VAT columns exist, else net sum)
-    const totalAmount = roundMoney(monies[monies.length - 1]);
-    // Compute exact kopeck unit price consistent with totalAmount / qty
-    const unitPrice = qty > 0 ? roundMoney(totalAmount / qty) : roundMoney(monies[0]);
+    // Rightmost monetary value is ALWAYS the line total; compute full official УПД VAT breakdown
+    const totalRaw = roundMoney(monies[monies.length - 1]);
+    const vatRate = detectInvoiceVatRate(line, docDefaultVatRate);
+    const vat = computeVatBreakdown({ qty, vatRate, source: 'totalVat', value: totalRaw });
 
     let lineNo: number | undefined;
     const noMatch = /^(\d{1,3})[.)]?\s+(.+)$/.exec(before);
@@ -308,8 +331,12 @@ export function parseInvoiceItemsFromText(text: string): ParsedInvoiceItem[] {
       size,
       unit,
       qty,
-      unitPrice,
-      totalAmount,
+      vatRate: vat.vatRate,
+      unitPriceExVat: vat.unitPriceExVat,
+      sumExVat: vat.sumExVat,
+      vatAmount: vat.vatAmount,
+      unitPrice: vat.unitPriceVat,
+      totalAmount: vat.totalAmount,
     });
   }
 

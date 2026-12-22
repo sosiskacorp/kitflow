@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDemoVault } from '../domain/factory';
-import { formatMoney, formatRub, roundMoney } from '../domain/schema';
+import { computeVatBreakdown, formatMoney, formatRub, roundMoney } from '../domain/schema';
 import {
   extractUpdHeader,
   isLikelyUpdText,
@@ -180,7 +180,40 @@ describe('УПД Parser & Receipt Auto-Matcher', () => {
     const rows = parseUpdItemsFromText(torg12);
     expect(rows).toHaveLength(1);
     expect(rows[0].qty).toBe(100);
+    expect(rows[0].vatRate).toBe(0);
+    expect(rows[0].unitPriceExVat).toBe(45.5);
+    expect(rows[0].sumExVat).toBe(4550);
+    expect(rows[0].vatAmount).toBe(0);
     expect(rows[0].unitPrice).toBe(45.5);
     expect(rows[0].totalAmount).toBe(4550);
+  });
+
+  it('computes bidirectional exact-kopeck VAT breakdowns for 22%, 20%, and 0%', () => {
+    const b22 = computeVatBreakdown({ qty: 5, vatRate: 22, source: 'totalVat', value: 7050 });
+    expect(b22.sumExVat).toBe(5778.69);
+    expect(b22.vatAmount).toBe(1271.31);
+    expect(b22.unitPriceExVat).toBe(1155.74);
+    expect(b22.unitPriceVat).toBe(1410);
+    expect(roundMoney(b22.sumExVat + b22.vatAmount)).toBe(b22.totalAmount);
+
+    const b22Ex = computeVatBreakdown({ qty: 400, vatRate: 22, source: 'priceExVat', value: 10.82 });
+    expect(b22Ex.sumExVat).toBe(4328);
+    expect(roundMoney(b22Ex.sumExVat + b22Ex.vatAmount)).toBe(b22Ex.totalAmount);
+
+    const b22Sum = computeVatBreakdown({ qty: 400, vatRate: 22, source: 'totalVat', value: 5280 });
+    expect(b22Sum.sumExVat).toBe(4327.87);
+    expect(b22Sum.vatAmount).toBe(952.13);
+    expect(b22Sum.unitPriceExVat).toBe(10.82);
+    expect(b22Sum.unitPriceVat).toBe(13.2);
+
+    const b20 = computeVatBreakdown({ qty: 2, vatRate: 20, source: 'priceVat', value: 1200 });
+    expect(b20.totalAmount).toBe(2400);
+    expect(b20.sumExVat).toBe(2000);
+    expect(b20.vatAmount).toBe(400);
+
+    const b0 = computeVatBreakdown({ qty: 3, vatRate: 0, source: 'sumExVat', value: 1500 });
+    expect(b0.vatAmount).toBe(0);
+    expect(b0.totalAmount).toBe(1500);
+    expect(b0.unitPriceVat).toBe(500);
   });
 });

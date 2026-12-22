@@ -15,12 +15,16 @@ import {
 import { ScanViewer } from '../components/ScanViewer';
 import { sha256Hex } from '../core/crypto/encoding';
 import {
+  computeVatBreakdown,
+  formatMoney,
   formatRub,
   formatRuDate,
+  formatVatLabel,
   makeId,
   roundMoney,
   todayIsoDate,
   UNIT_OPTIONS,
+  VAT_RATE_OPTIONS,
   type AttachmentRef,
   type LineItem,
   type VaultDocument,
@@ -503,19 +507,43 @@ export function ImportView({
 
     const ruDate = formatRuDate(updDate || todayIsoDate());
     const updLabel = `УПД № ${updNumber.trim() || 'б/н'} от ${ruDate}`;
-    const byItemId = new Map<string, { qty: number; amount: number; unitPrice?: number }>();
+    const byItemId = new Map<
+      string,
+      {
+        qty: number;
+        vatRate?: number;
+        unitPriceExVat?: number;
+        sumExVat: number;
+        vatAmount: number;
+        unitPrice?: number;
+        amount: number;
+      }
+    >();
     for (const row of linked) {
-      const cur = byItemId.get(row.matchedItemId) ?? { qty: 0, amount: 0 };
+      const cur = byItemId.get(row.matchedItemId) ?? { qty: 0, sumExVat: 0, vatAmount: 0, amount: 0 };
       const rowQty = row.qty > 0 ? row.qty : 0;
+      const rowVatRate = row.vatRate ?? 22;
       const rowAmount =
         row.totalAmount !== undefined
           ? roundMoney(row.totalAmount)
           : row.unitPrice !== undefined
             ? roundMoney(row.unitPrice * rowQty)
             : 0;
+      const breakdown = computeVatBreakdown({
+        qty: rowQty,
+        vatRate: rowVatRate,
+        source: 'totalVat',
+        value: rowAmount,
+      });
       cur.qty += rowQty;
+      cur.vatRate = rowVatRate;
+      cur.sumExVat = roundMoney(cur.sumExVat + (row.sumExVat ?? breakdown.sumExVat));
+      cur.vatAmount = roundMoney(cur.vatAmount + (row.vatAmount ?? breakdown.vatAmount));
       cur.amount = roundMoney(cur.amount + rowAmount);
+      if (row.unitPriceExVat !== undefined) cur.unitPriceExVat = roundMoney(row.unitPriceExVat);
+      else if (rowAmount > 0) cur.unitPriceExVat = breakdown.unitPriceExVat;
       if (row.unitPrice !== undefined) cur.unitPrice = roundMoney(row.unitPrice);
+      else if (rowAmount > 0) cur.unitPrice = breakdown.unitPriceVat;
       byItemId.set(row.matchedItemId, cur);
     }
 
@@ -538,18 +566,34 @@ export function ImportView({
           const basisIsInvoice = /сч[её]т/i.test(updBasis);
           const totalAmount =
             rec.amount > 0 ? roundMoney((it.totalAmount ?? 0) + rec.amount) : it.totalAmount;
+          const sumExVat =
+            rec.sumExVat > 0 ? roundMoney((it.sumExVat ?? 0) + rec.sumExVat) : it.sumExVat;
+          const vatAmount =
+            rec.vatAmount > 0 || rec.vatRate === 0
+              ? roundMoney((it.vatAmount ?? 0) + rec.vatAmount)
+              : it.vatAmount;
           const unitPriceVat =
             rec.unitPrice !== undefined
               ? roundMoney(rec.unitPrice)
               : rec.qty > 0 && rec.amount > 0
                 ? roundMoney(rec.amount / rec.qty)
                 : it.unitPriceVat;
+          const unitPriceExVat =
+            rec.unitPriceExVat !== undefined
+              ? roundMoney(rec.unitPriceExVat)
+              : rec.qty > 0 && rec.sumExVat > 0
+                ? roundMoney(rec.sumExVat / rec.qty)
+                : it.unitPriceExVat;
           return {
             ...it,
             receivedQty: nextReceived,
             status: isFull ? 'received' : 'partial_received',
             receivedDate: updDate || todayIsoDate(),
             updNo: existingUpd,
+            vatRate: rec.vatRate ?? it.vatRate,
+            unitPriceExVat,
+            sumExVat,
+            vatAmount,
             unitPriceVat,
             totalAmount,
             invoiceNo: !it.invoiceNo && basisIsInvoice ? updBasis : it.invoiceNo,
@@ -591,18 +635,42 @@ export function ImportView({
         })
       : undefined;
 
-    const byItemId = new Map<string, { unitPrice?: number; totalAmount: number; qty: number }>();
+    const byItemId = new Map<
+      string,
+      {
+        vatRate?: number;
+        unitPriceExVat?: number;
+        sumExVat: number;
+        vatAmount: number;
+        unitPrice?: number;
+        totalAmount: number;
+        qty: number;
+      }
+    >();
     for (const row of linked) {
-      const cur = byItemId.get(row.matchedItemId) ?? { totalAmount: 0, qty: 0 };
+      const cur = byItemId.get(row.matchedItemId) ?? { sumExVat: 0, vatAmount: 0, totalAmount: 0, qty: 0 };
+      const rowVatRate = row.vatRate ?? 22;
       const rowTotal =
         row.totalAmount !== undefined
           ? roundMoney(row.totalAmount)
           : row.unitPrice !== undefined
             ? roundMoney(row.unitPrice * row.qty)
             : 0;
+      const breakdown = computeVatBreakdown({
+        qty: row.qty,
+        vatRate: rowVatRate,
+        source: 'totalVat',
+        value: rowTotal,
+      });
+      cur.vatRate = rowVatRate;
+      cur.sumExVat = roundMoney(cur.sumExVat + (row.sumExVat ?? breakdown.sumExVat));
+      cur.vatAmount = roundMoney(cur.vatAmount + (row.vatAmount ?? breakdown.vatAmount));
       cur.totalAmount = roundMoney(cur.totalAmount + rowTotal);
       cur.qty += row.qty > 0 ? row.qty : 0;
+      if (row.unitPriceExVat !== undefined) cur.unitPriceExVat = roundMoney(row.unitPriceExVat);
+      else if (rowTotal > 0) cur.unitPriceExVat = breakdown.unitPriceExVat;
       if (row.unitPrice !== undefined) cur.unitPrice = roundMoney(row.unitPrice);
+      else if (rowTotal > 0) cur.unitPrice = breakdown.unitPriceVat;
       byItemId.set(row.matchedItemId, cur);
     }
 
@@ -614,16 +682,28 @@ export function ImportView({
           const rec = byItemId.get(it.id);
           if (!rec) return it;
           const totalAmount = rec.totalAmount > 0 ? roundMoney(rec.totalAmount) : it.totalAmount;
+          const sumExVat = rec.sumExVat > 0 ? roundMoney(rec.sumExVat) : it.sumExVat;
+          const vatAmount = rec.vatAmount > 0 || rec.vatRate === 0 ? roundMoney(rec.vatAmount) : it.vatAmount;
           const unitPriceVat =
             rec.unitPrice !== undefined
               ? roundMoney(rec.unitPrice)
               : rec.qty > 0 && rec.totalAmount > 0
                 ? roundMoney(rec.totalAmount / rec.qty)
                 : it.unitPriceVat;
+          const unitPriceExVat =
+            rec.unitPriceExVat !== undefined
+              ? roundMoney(rec.unitPriceExVat)
+              : rec.qty > 0 && rec.sumExVat > 0
+                ? roundMoney(rec.sumExVat / rec.qty)
+                : it.unitPriceExVat;
           return {
             ...it,
             status: invMarkPaid ? 'paid' : 'invoiced',
             invoiceNo: invLabel,
+            vatRate: rec.vatRate ?? it.vatRate,
+            unitPriceExVat,
+            sumExVat,
+            vatAmount,
             unitPriceVat,
             totalAmount,
             supplierId: it.supplierId || matchedSup?.id,
@@ -647,8 +727,20 @@ export function ImportView({
     markActiveDone();
   };
 
+  const updDocExVat = activeDoc
+    ? roundMoney(activeDoc.updRows.reduce((acc, r) => acc + (r.sumExVat ?? 0), 0))
+    : 0;
+  const updDocVat = activeDoc
+    ? roundMoney(activeDoc.updRows.reduce((acc, r) => acc + (r.vatAmount ?? 0), 0))
+    : 0;
   const updDocTotal = activeDoc
     ? roundMoney(activeDoc.updRows.reduce((acc, r) => acc + (r.totalAmount ?? 0), 0))
+    : 0;
+  const invDocExVat = activeDoc
+    ? roundMoney(activeDoc.invRows.reduce((acc, r) => acc + (r.sumExVat ?? 0), 0))
+    : 0;
+  const invDocVat = activeDoc
+    ? roundMoney(activeDoc.invRows.reduce((acc, r) => acc + (r.vatAmount ?? 0), 0))
     : 0;
   const invDocTotal = activeDoc
     ? roundMoney(activeDoc.invRows.reduce((acc, r) => acc + (r.totalAmount ?? 0), 0))
@@ -917,11 +1009,15 @@ export function ImportView({
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Товар в УПД</th>
-                      <th style={{ width: 64 }}>Кол-во</th>
-                      <th style={{ width: 88 }}>Цена, ₽</th>
-                      <th style={{ width: 96 }}>Сумма, ₽</th>
-                      <th style={{ width: 215 }}>Связать с заявкой</th>
+                      <th style={{ minWidth: 160 }}>Товар в УПД</th>
+                      <th style={{ width: 62 }}>Кол-во</th>
+                      <th style={{ width: 84 }}>Цена без НДС</th>
+                      <th style={{ width: 92 }}>Сумма без НДС</th>
+                      <th style={{ width: 84 }}>НДС</th>
+                      <th style={{ width: 86 }}>Сумма НДС</th>
+                      <th style={{ width: 84 }}>Цена с НДС</th>
+                      <th style={{ width: 94 }}>Сумма с НДС</th>
+                      <th style={{ width: 205 }}>Связать с заявкой</th>
                       <th style={{ width: 32 }} />
                     </tr>
                   </thead>
@@ -953,15 +1049,113 @@ export function ImportView({
                             value={row.qty}
                             onChange={(e) => {
                               const nextQty = Number(e.target.value) || 0;
-                              updateUpdRow(idx, {
-                                qty: nextQty,
-                                totalAmount:
-                                  row.unitPrice !== undefined
-                                    ? roundMoney(row.unitPrice * nextQty)
-                                    : row.totalAmount,
-                              });
+                              if (row.unitPriceExVat !== undefined) {
+                                const b = computeVatBreakdown({
+                                  qty: nextQty,
+                                  vatRate: row.vatRate ?? 22,
+                                  source: 'priceExVat',
+                                  value: row.unitPriceExVat,
+                                });
+                                updateUpdRow(idx, { qty: nextQty, ...b, unitPrice: b.unitPriceVat });
+                              } else if (row.unitPrice !== undefined) {
+                                const b = computeVatBreakdown({
+                                  qty: nextQty,
+                                  vatRate: row.vatRate ?? 22,
+                                  source: 'priceVat',
+                                  value: row.unitPrice,
+                                });
+                                updateUpdRow(idx, { qty: nextQty, ...b, unitPrice: b.unitPriceVat });
+                              } else {
+                                updateUpdRow(idx, { qty: nextQty });
+                              }
                             }}
                           />
+                        </td>
+                        <td>
+                          <input
+                            className="input num"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="0.00"
+                            style={{ padding: '4px 6px', fontSize: 12 }}
+                            value={row.unitPriceExVat ?? ''}
+                            onChange={(e) => {
+                              if (e.target.value === '') {
+                                updateUpdRow(idx, { unitPriceExVat: undefined });
+                                return;
+                              }
+                              const b = computeVatBreakdown({
+                                qty: row.qty,
+                                vatRate: row.vatRate ?? 22,
+                                source: 'priceExVat',
+                                value: Number(e.target.value),
+                              });
+                              updateUpdRow(idx, { ...b, unitPrice: b.unitPriceVat });
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            className="input num"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="0.00"
+                            style={{ padding: '4px 6px', fontSize: 12 }}
+                            value={row.sumExVat ?? ''}
+                            onChange={(e) => {
+                              if (e.target.value === '') {
+                                updateUpdRow(idx, { sumExVat: undefined });
+                                return;
+                              }
+                              const b = computeVatBreakdown({
+                                qty: row.qty,
+                                vatRate: row.vatRate ?? 22,
+                                source: 'sumExVat',
+                                value: Number(e.target.value),
+                              });
+                              updateUpdRow(idx, { ...b, unitPrice: b.unitPriceVat });
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <select
+                            className="select"
+                            style={{ padding: '4px 4px', fontSize: 11.5 }}
+                            value={row.vatRate ?? 22}
+                            onChange={(e) => {
+                              const rate = Number(e.target.value);
+                              if (row.totalAmount !== undefined && row.totalAmount > 0) {
+                                const b = computeVatBreakdown({
+                                  qty: row.qty,
+                                  vatRate: rate,
+                                  source: 'totalVat',
+                                  value: row.totalAmount,
+                                });
+                                updateUpdRow(idx, { ...b, unitPrice: b.unitPriceVat });
+                              } else if (row.sumExVat !== undefined && row.sumExVat > 0) {
+                                const b = computeVatBreakdown({
+                                  qty: row.qty,
+                                  vatRate: rate,
+                                  source: 'sumExVat',
+                                  value: row.sumExVat,
+                                });
+                                updateUpdRow(idx, { ...b, unitPrice: b.unitPriceVat });
+                              } else {
+                                updateUpdRow(idx, { vatRate: rate });
+                              }
+                            }}
+                          >
+                            {VAT_RATE_OPTIONS.map((rate) => (
+                              <option key={rate} value={rate}>
+                                {formatVatLabel(rate)}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="num" style={{ fontSize: 12, textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          {row.vatAmount !== undefined ? formatMoney(row.vatAmount) : '—'}
                         </td>
                         <td>
                           <input
@@ -973,15 +1167,17 @@ export function ImportView({
                             style={{ padding: '4px 6px', fontSize: 12 }}
                             value={row.unitPrice ?? ''}
                             onChange={(e) => {
-                              const nextPrice =
-                                e.target.value === '' ? undefined : roundMoney(Number(e.target.value));
-                              updateUpdRow(idx, {
-                                unitPrice: nextPrice,
-                                totalAmount:
-                                  nextPrice !== undefined
-                                    ? roundMoney(nextPrice * row.qty)
-                                    : row.totalAmount,
+                              if (e.target.value === '') {
+                                updateUpdRow(idx, { unitPrice: undefined });
+                                return;
+                              }
+                              const b = computeVatBreakdown({
+                                qty: row.qty,
+                                vatRate: row.vatRate ?? 22,
+                                source: 'priceVat',
+                                value: Number(e.target.value),
                               });
+                              updateUpdRow(idx, { ...b, unitPrice: b.unitPriceVat });
                             }}
                           />
                         </td>
@@ -992,18 +1188,20 @@ export function ImportView({
                             min="0"
                             step="0.01"
                             placeholder="0.00"
-                            style={{ padding: '4px 6px', fontSize: 12 }}
+                            style={{ padding: '4px 6px', fontSize: 12, fontWeight: 600 }}
                             value={row.totalAmount ?? ''}
                             onChange={(e) => {
-                              const nextSum =
-                                e.target.value === '' ? undefined : roundMoney(Number(e.target.value));
-                              updateUpdRow(idx, {
-                                totalAmount: nextSum,
-                                unitPrice:
-                                  nextSum !== undefined && row.qty > 0
-                                    ? roundMoney(nextSum / row.qty)
-                                    : row.unitPrice,
+                              if (e.target.value === '') {
+                                updateUpdRow(idx, { totalAmount: undefined });
+                                return;
+                              }
+                              const b = computeVatBreakdown({
+                                qty: row.qty,
+                                vatRate: row.vatRate ?? 22,
+                                source: 'totalVat',
+                                value: Number(e.target.value),
                               });
+                              updateUpdRow(idx, { ...b, unitPrice: b.unitPriceVat });
                             }}
                           />
                         </td>
@@ -1073,9 +1271,21 @@ export function ImportView({
                   <tfoot>
                     <tr>
                       <td colSpan={3} style={{ textAlign: 'right', fontWeight: 700 }}>
-                        Итого по документу:
+                        Итого:
                       </td>
-                      <td className="num" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                      <td className="num" style={{ fontWeight: 700, whiteSpace: 'nowrap', textAlign: 'right' }}>
+                        {formatRub(updDocExVat)}
+                      </td>
+                      <td style={{ textAlign: 'right', fontSize: 11.5 }} className="muted">
+                        НДС:
+                      </td>
+                      <td className="num" style={{ fontWeight: 700, whiteSpace: 'nowrap', textAlign: 'right' }}>
+                        {formatRub(updDocVat)}
+                      </td>
+                      <td style={{ textAlign: 'right', fontSize: 11.5 }} className="muted">
+                        Всего:
+                      </td>
+                      <td className="num" style={{ fontWeight: 700, whiteSpace: 'nowrap', textAlign: 'right' }}>
                         {formatRub(updDocTotal)}
                       </td>
                       <td colSpan={2} />
@@ -1214,11 +1424,15 @@ export function ImportView({
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Товар в счёте</th>
-                      <th style={{ width: 64 }}>Кол-во</th>
-                      <th style={{ width: 88 }}>Цена, ₽</th>
-                      <th style={{ width: 96 }}>Сумма, ₽</th>
-                      <th style={{ width: 215 }}>Связать с заявкой</th>
+                      <th style={{ minWidth: 160 }}>Товар в счёте</th>
+                      <th style={{ width: 62 }}>Кол-во</th>
+                      <th style={{ width: 84 }}>Цена без НДС</th>
+                      <th style={{ width: 92 }}>Сумма без НДС</th>
+                      <th style={{ width: 84 }}>НДС</th>
+                      <th style={{ width: 86 }}>Сумма НДС</th>
+                      <th style={{ width: 84 }}>Цена с НДС</th>
+                      <th style={{ width: 94 }}>Сумма с НДС</th>
+                      <th style={{ width: 205 }}>Связать с заявкой</th>
                       <th style={{ width: 32 }} />
                     </tr>
                   </thead>
@@ -1250,15 +1464,113 @@ export function ImportView({
                             value={row.qty}
                             onChange={(e) => {
                               const nextQty = Number(e.target.value) || 0;
-                              updateInvRow(idx, {
-                                qty: nextQty,
-                                totalAmount:
-                                  row.unitPrice !== undefined
-                                    ? roundMoney(row.unitPrice * nextQty)
-                                    : row.totalAmount,
-                              });
+                              if (row.unitPriceExVat !== undefined) {
+                                const b = computeVatBreakdown({
+                                  qty: nextQty,
+                                  vatRate: row.vatRate ?? 22,
+                                  source: 'priceExVat',
+                                  value: row.unitPriceExVat,
+                                });
+                                updateInvRow(idx, { qty: nextQty, ...b, unitPrice: b.unitPriceVat });
+                              } else if (row.unitPrice !== undefined) {
+                                const b = computeVatBreakdown({
+                                  qty: nextQty,
+                                  vatRate: row.vatRate ?? 22,
+                                  source: 'priceVat',
+                                  value: row.unitPrice,
+                                });
+                                updateInvRow(idx, { qty: nextQty, ...b, unitPrice: b.unitPriceVat });
+                              } else {
+                                updateInvRow(idx, { qty: nextQty });
+                              }
                             }}
                           />
+                        </td>
+                        <td>
+                          <input
+                            className="input num"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="0.00"
+                            style={{ padding: '4px 6px', fontSize: 12 }}
+                            value={row.unitPriceExVat ?? ''}
+                            onChange={(e) => {
+                              if (e.target.value === '') {
+                                updateInvRow(idx, { unitPriceExVat: undefined });
+                                return;
+                              }
+                              const b = computeVatBreakdown({
+                                qty: row.qty,
+                                vatRate: row.vatRate ?? 22,
+                                source: 'priceExVat',
+                                value: Number(e.target.value),
+                              });
+                              updateInvRow(idx, { ...b, unitPrice: b.unitPriceVat });
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            className="input num"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="0.00"
+                            style={{ padding: '4px 6px', fontSize: 12 }}
+                            value={row.sumExVat ?? ''}
+                            onChange={(e) => {
+                              if (e.target.value === '') {
+                                updateInvRow(idx, { sumExVat: undefined });
+                                return;
+                              }
+                              const b = computeVatBreakdown({
+                                qty: row.qty,
+                                vatRate: row.vatRate ?? 22,
+                                source: 'sumExVat',
+                                value: Number(e.target.value),
+                              });
+                              updateInvRow(idx, { ...b, unitPrice: b.unitPriceVat });
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <select
+                            className="select"
+                            style={{ padding: '4px 4px', fontSize: 11.5 }}
+                            value={row.vatRate ?? 22}
+                            onChange={(e) => {
+                              const rate = Number(e.target.value);
+                              if (row.totalAmount !== undefined && row.totalAmount > 0) {
+                                const b = computeVatBreakdown({
+                                  qty: row.qty,
+                                  vatRate: rate,
+                                  source: 'totalVat',
+                                  value: row.totalAmount,
+                                });
+                                updateInvRow(idx, { ...b, unitPrice: b.unitPriceVat });
+                              } else if (row.sumExVat !== undefined && row.sumExVat > 0) {
+                                const b = computeVatBreakdown({
+                                  qty: row.qty,
+                                  vatRate: rate,
+                                  source: 'sumExVat',
+                                  value: row.sumExVat,
+                                });
+                                updateInvRow(idx, { ...b, unitPrice: b.unitPriceVat });
+                              } else {
+                                updateInvRow(idx, { vatRate: rate });
+                              }
+                            }}
+                          >
+                            {VAT_RATE_OPTIONS.map((rate) => (
+                              <option key={rate} value={rate}>
+                                {formatVatLabel(rate)}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="num" style={{ fontSize: 12, textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          {row.vatAmount !== undefined ? formatMoney(row.vatAmount) : '—'}
                         </td>
                         <td>
                           <input
@@ -1270,15 +1582,17 @@ export function ImportView({
                             style={{ padding: '4px 6px', fontSize: 12 }}
                             value={row.unitPrice ?? ''}
                             onChange={(e) => {
-                              const nextPrice =
-                                e.target.value === '' ? undefined : roundMoney(Number(e.target.value));
-                              updateInvRow(idx, {
-                                unitPrice: nextPrice,
-                                totalAmount:
-                                  nextPrice !== undefined
-                                    ? roundMoney(nextPrice * row.qty)
-                                    : row.totalAmount,
+                              if (e.target.value === '') {
+                                updateInvRow(idx, { unitPrice: undefined });
+                                return;
+                              }
+                              const b = computeVatBreakdown({
+                                qty: row.qty,
+                                vatRate: row.vatRate ?? 22,
+                                source: 'priceVat',
+                                value: Number(e.target.value),
                               });
+                              updateInvRow(idx, { ...b, unitPrice: b.unitPriceVat });
                             }}
                           />
                         </td>
@@ -1289,18 +1603,20 @@ export function ImportView({
                             min="0"
                             step="0.01"
                             placeholder="0.00"
-                            style={{ padding: '4px 6px', fontSize: 12 }}
+                            style={{ padding: '4px 6px', fontSize: 12, fontWeight: 600 }}
                             value={row.totalAmount ?? ''}
                             onChange={(e) => {
-                              const nextSum =
-                                e.target.value === '' ? undefined : roundMoney(Number(e.target.value));
-                              updateInvRow(idx, {
-                                totalAmount: nextSum,
-                                unitPrice:
-                                  nextSum !== undefined && row.qty > 0
-                                    ? roundMoney(nextSum / row.qty)
-                                    : row.unitPrice,
+                              if (e.target.value === '') {
+                                updateInvRow(idx, { totalAmount: undefined });
+                                return;
+                              }
+                              const b = computeVatBreakdown({
+                                qty: row.qty,
+                                vatRate: row.vatRate ?? 22,
+                                source: 'totalVat',
+                                value: Number(e.target.value),
                               });
+                              updateInvRow(idx, { ...b, unitPrice: b.unitPriceVat });
                             }}
                           />
                         </td>
@@ -1370,9 +1686,21 @@ export function ImportView({
                   <tfoot>
                     <tr>
                       <td colSpan={3} style={{ textAlign: 'right', fontWeight: 700 }}>
-                        Итого по документу:
+                        Итого:
                       </td>
-                      <td className="num" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                      <td className="num" style={{ fontWeight: 700, whiteSpace: 'nowrap', textAlign: 'right' }}>
+                        {formatRub(invDocExVat)}
+                      </td>
+                      <td style={{ textAlign: 'right', fontSize: 11.5 }} className="muted">
+                        НДС:
+                      </td>
+                      <td className="num" style={{ fontWeight: 700, whiteSpace: 'nowrap', textAlign: 'right' }}>
+                        {formatRub(invDocVat)}
+                      </td>
+                      <td style={{ textAlign: 'right', fontSize: 11.5 }} className="muted">
+                        Всего:
+                      </td>
+                      <td className="num" style={{ fontWeight: 700, whiteSpace: 'nowrap', textAlign: 'right' }}>
                         {formatRub(invDocTotal)}
                       </td>
                       <td colSpan={2} />

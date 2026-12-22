@@ -1,5 +1,5 @@
 import { normalizeProductName } from '../domain/productCards';
-import { roundMoney, type LineItem, type VaultDocument } from '../domain/schema';
+import { computeVatBreakdown, roundMoney, type LineItem, type VaultDocument } from '../domain/schema';
 
 export interface ParsedUpdItem {
   lineNo?: number;
@@ -8,8 +8,12 @@ export interface ParsedUpdItem {
   size?: string;
   unit: string;
   qty: number;
-  unitPrice?: number;
-  totalAmount?: number;
+  vatRate?: number; // 22, 20, 10, 7, 5, or 0 (Без НДС)
+  unitPriceExVat?: number;
+  sumExVat?: number;
+  vatAmount?: number;
+  unitPrice?: number; // Цена с НДС, ₽
+  totalAmount?: number; // Сумма с НДС, ₽
 }
 
 export interface UpdMatchCandidate {
@@ -295,7 +299,25 @@ function extractCollapsedTotal(line: string): number | undefined {
   return undefined;
 }
 
-function parseTier1CleanOkei(lines: string[]): ParsedUpdItem[] {
+function detectVatRate(line: string, docDefaultRate: number): number {
+  if (/без\s+(?:налога\s*)?\(?ндс\)?/i.test(line)) return 0;
+  const m = /\b(22|20|10|7|5)\s*%/.exec(line);
+  if (m) return Number(m[1]);
+  return docDefaultRate;
+}
+
+function detectDocDefaultVatRate(fullText: string): number {
+  const lower = fullText.toLowerCase();
+  if (/\b22\s*%/.test(lower)) return 22;
+  if (/\b20\s*%/.test(lower)) return 20;
+  if (/\b10\s*%/.test(lower)) return 10;
+  if (/\b7\s*%/.test(lower)) return 7;
+  if (/\b5\s*%/.test(lower)) return 5;
+  if (/без\s+(?:налога\s*)?\(?ндс\)?/.test(lower)) return 0;
+  return 22;
+}
+
+function parseTier1CleanOkei(lines: string[], docDefaultVatRate: number): ParsedUpdItem[] {
   const items: ParsedUpdItem[] = [];
   const rowUnitRe =
     /\b(715|796|778|704|839|006|166)\s+(пар|пара|шт\.?|уп\.?|компл\.?|наб\.?|л|кг)\s+([\d\s]{1,10}[.,]\d{1,3})\s+([\d\s]{1,12}[.,]\d{2})(?:.*?\s+([\d\s]{1,12}[.,]\d{2}))?/i;
@@ -311,24 +333,20 @@ function parseTier1CleanOkei(lines: string[]): ParsedUpdItem[] {
     const rawUnit = unitMatch[2].toLowerCase().replace(/\.$/, '');
     const unit = rawUnit === 'пара' || rawUnit === 'пар' ? 'пар' : rawUnit === 'шт' ? 'шт.' : rawUnit;
     const qty = parseRuNumber(unitMatch[3]) ?? 1;
-    const rawPrice = parseRuNumber(unitMatch[4]);
+    const rawPriceEx = parseRuNumber(unitMatch[4]);
+    const vatRate = detectVatRate(line, docDefaultVatRate);
 
     const tail = line.slice(unitMatch.index + unitMatch[0].length - (unitMatch[5]?.length ?? 0));
     const moneyMatches = [...tail.matchAll(/([\d\s]{1,12}[.,]\d{2})/g)]
       .map((m) => parseRuNumber(m[1]))
       .filter((v): v is number => v !== undefined && v > 0);
-    let totalAmount: number | undefined;
-    if (moneyMatches.length > 0) {
-      totalAmount = roundMoney(Math.max(...moneyMatches));
-    } else if (rawPrice !== undefined) {
-      totalAmount = roundMoney(rawPrice * qty);
-    }
+    const totalRaw = moneyMatches.length > 0 ? roundMoney(Math.max(...moneyMatches)) : undefined;
 
-    const unitPrice =
-      totalAmount !== undefined && qty > 0
-        ? roundMoney(totalAmount / qty)
-        : rawPrice !== undefined
-          ? roundMoney(rawPrice)
+    const vat =
+      totalRaw !== undefined
+        ? computeVatBreakdown({ qty, vatRate, source: 'totalVat', value: totalRaw })
+        : rawPriceEx !== undefined
+          ? computeVatBreakdown({ qty, vatRate, source: 'priceExVat', value: rawPriceEx })
           : undefined;
 
     let rawDesc = before.replace(/^\d+\s+/, '').trim();
@@ -351,8 +369,12 @@ function parseTier1CleanOkei(lines: string[]): ParsedUpdItem[] {
       size,
       unit,
       qty,
-      unitPrice,
-      totalAmount,
+      vatRate: vat?.vatRate ?? vatRate,
+      unitPriceExVat: vat?.unitPriceExVat,
+      sumExVat: vat?.sumExVat,
+      vatAmount: vat?.vatAmount,
+      unitPrice: vat?.unitPriceVat,
+      totalAmount: vat?.totalAmount,
     });
   }
 
@@ -390,7 +412,7 @@ function isTableEndLine(line: string): boolean {
  * Tier 2 multi-line OCR block parser for noisy scanned Russian УПД tables.
  * NEVER discards earlier rows when a repeated table header appears on page 2+.
  */
-function parseTier2MultiLineBlocks(rawLines: string[]): ParsedUpdItem[] {
+function parseTier2MultiLineBlocks(rawLines: string[], docDefaultVatRate: number): ParsedUpdItem[] {
   const lines = rawLines.map(cleanOcrLine).filter(Boolean);
 
   // Start after the FIRST table header row only (do NOT overwrite on page 2+!)
@@ -537,13 +559,14 @@ function parseTier2MultiLineBlocks(rawLines: string[]): ParsedUpdItem[] {
     }
     if (!qty || qty <= 0) qty = 1;
 
-    // ALWAYS compute exact kopeck unitPrice (with VAT) from totalAmount / qty when both exist
-    let unitPrice: number | undefined;
-    if (totalAmount !== undefined && qty > 0) {
-      unitPrice = roundMoney(totalAmount / qty);
-    } else if (monies.length > 0) {
-      unitPrice = roundMoney(monies[0]);
-    }
+    // Full official УПД VAT breakdown guaranteed to exact kopecks
+    const vatRate = detectVatRate(fullText, docDefaultVatRate);
+    const vat =
+      totalAmount !== undefined
+        ? computeVatBreakdown({ qty, vatRate, source: 'totalVat', value: totalAmount })
+        : monies.length > 0
+          ? computeVatBreakdown({ qty, vatRate, source: 'priceExVat', value: monies[0] })
+          : undefined;
 
     const name = headClean.replace(/[,;\s]+$/, '').trim();
     if (name.length < 4 || !/[А-Яа-яЁёA-Za-z]{4,}/.test(name)) continue;
@@ -557,8 +580,12 @@ function parseTier2MultiLineBlocks(rawLines: string[]): ParsedUpdItem[] {
       size,
       unit,
       qty,
-      unitPrice,
-      totalAmount: totalAmount !== undefined ? roundMoney(totalAmount) : undefined,
+      vatRate: vat?.vatRate ?? vatRate,
+      unitPriceExVat: vat?.unitPriceExVat,
+      sumExVat: vat?.sumExVat,
+      vatAmount: vat?.vatAmount,
+      unitPrice: vat?.unitPriceVat,
+      totalAmount: vat?.totalAmount,
     });
   }
 
@@ -571,9 +598,13 @@ function parseTier2MultiLineBlocks(rawLines: string[]): ParsedUpdItem[] {
  * and returns whichever extracts MORE rows.
  */
 export function parseUpdItemsFromText(text: string): ParsedUpdItem[] {
+  const docDefaultVatRate = detectDocDefaultVatRate(text);
   const lines = text.replace(/\r/g, '').split('\n');
-  const tier1 = parseTier1CleanOkei(lines.map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean));
-  const tier2 = parseTier2MultiLineBlocks(lines);
+  const tier1 = parseTier1CleanOkei(
+    lines.map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean),
+    docDefaultVatRate,
+  );
+  const tier2 = parseTier2MultiLineBlocks(lines, docDefaultVatRate);
   return tier2.length > tier1.length ? tier2 : tier1;
 }
 

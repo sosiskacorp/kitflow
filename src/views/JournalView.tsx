@@ -1,9 +1,13 @@
 import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import {
+  computeVatBreakdown,
+  formatMoney,
   formatRuDate,
+  formatVatLabel,
   roundMoney,
   STATUS_META,
+  VAT_RATE_OPTIONS,
   type LineItem,
   type VaultDocument,
 } from '../core/domain/schema';
@@ -95,8 +99,12 @@ export function JournalView({ doc, onUpdateDoc }: JournalViewProps) {
               <th style={{ textAlign: 'right' }}>План</th>
               <th style={{ width: 78 }}>Принято</th>
               <th>Поставщик</th>
-              <th style={{ width: 105 }}>Цена с НДС, ₽</th>
-              <th style={{ width: 115 }}>Сумма, ₽</th>
+              <th style={{ width: 96 }}>Цена без НДС</th>
+              <th style={{ width: 100 }}>Сумма без НДС</th>
+              <th style={{ width: 88 }}>НДС</th>
+              <th style={{ width: 92 }}>Сумма НДС</th>
+              <th style={{ width: 96 }}>Цена с НДС</th>
+              <th style={{ width: 104 }}>Сумма с НДС</th>
               <th style={{ width: 165 }}>Счёт</th>
               <th style={{ width: 150 }}>Договор / спец.</th>
               <th>Статус</th>
@@ -163,13 +171,19 @@ export function JournalView({ doc, onUpdateDoc }: JournalViewProps) {
                       step="0.01"
                       placeholder="0.00"
                       style={{ padding: '4px 6px', fontSize: 12 }}
-                      value={it.unitPriceVat ?? ''}
+                      value={it.unitPriceExVat ?? ''}
                       onChange={(e) => {
-                        const price = e.target.value === '' ? undefined : roundMoney(Number(e.target.value));
-                        void patchItem(it.id, {
-                          unitPriceVat: price,
-                          totalAmount: price !== undefined ? roundMoney(price * it.qty) : it.totalAmount,
+                        if (e.target.value === '') {
+                          void patchItem(it.id, { unitPriceExVat: undefined });
+                          return;
+                        }
+                        const vat = computeVatBreakdown({
+                          qty: it.qty,
+                          vatRate: it.vatRate ?? 22,
+                          source: 'priceExVat',
+                          value: Number(e.target.value),
                         });
+                        void patchItem(it.id, vat);
                       }}
                     />
                   </td>
@@ -181,14 +195,109 @@ export function JournalView({ doc, onUpdateDoc }: JournalViewProps) {
                       step="0.01"
                       placeholder="0.00"
                       style={{ padding: '4px 6px', fontSize: 12 }}
+                      value={it.sumExVat ?? ''}
+                      onChange={(e) => {
+                        if (e.target.value === '') {
+                          void patchItem(it.id, { sumExVat: undefined });
+                          return;
+                        }
+                        const vat = computeVatBreakdown({
+                          qty: it.qty,
+                          vatRate: it.vatRate ?? 22,
+                          source: 'sumExVat',
+                          value: Number(e.target.value),
+                        });
+                        void patchItem(it.id, vat);
+                      }}
+                    />
+                  </td>
+                  <td>
+                    <select
+                      className="select"
+                      style={{ padding: '4px 4px', fontSize: 11.5 }}
+                      value={it.vatRate ?? 22}
+                      onChange={(e) => {
+                        const rate = Number(e.target.value);
+                        if (it.totalAmount !== undefined && it.totalAmount > 0) {
+                          void patchItem(
+                            it.id,
+                            computeVatBreakdown({
+                              qty: it.qty,
+                              vatRate: rate,
+                              source: 'totalVat',
+                              value: it.totalAmount,
+                            }),
+                          );
+                        } else if (it.sumExVat !== undefined && it.sumExVat > 0) {
+                          void patchItem(
+                            it.id,
+                            computeVatBreakdown({
+                              qty: it.qty,
+                              vatRate: rate,
+                              source: 'sumExVat',
+                              value: it.sumExVat,
+                            }),
+                          );
+                        } else {
+                          void patchItem(it.id, { vatRate: rate });
+                        }
+                      }}
+                    >
+                      {VAT_RATE_OPTIONS.map((rate) => (
+                        <option key={rate} value={rate}>
+                          {formatVatLabel(rate)}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td className="num pii" style={{ fontSize: 12, textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    {it.vatAmount !== undefined ? formatMoney(it.vatAmount) : '—'}
+                  </td>
+                  <td>
+                    <input
+                      className="input num pii"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="0.00"
+                      style={{ padding: '4px 6px', fontSize: 12 }}
+                      value={it.unitPriceVat ?? ''}
+                      onChange={(e) => {
+                        if (e.target.value === '') {
+                          void patchItem(it.id, { unitPriceVat: undefined });
+                          return;
+                        }
+                        const vat = computeVatBreakdown({
+                          qty: it.qty,
+                          vatRate: it.vatRate ?? 22,
+                          source: 'priceVat',
+                          value: Number(e.target.value),
+                        });
+                        void patchItem(it.id, vat);
+                      }}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      className="input num pii"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="0.00"
+                      style={{ padding: '4px 6px', fontSize: 12, fontWeight: 600 }}
                       value={it.totalAmount ?? ''}
                       onChange={(e) => {
-                        const sum = e.target.value === '' ? undefined : roundMoney(Number(e.target.value));
-                        void patchItem(it.id, {
-                          totalAmount: sum,
-                          unitPriceVat:
-                            sum !== undefined && it.qty > 0 ? roundMoney(sum / it.qty) : it.unitPriceVat,
+                        if (e.target.value === '') {
+                          void patchItem(it.id, { totalAmount: undefined });
+                          return;
+                        }
+                        const vat = computeVatBreakdown({
+                          qty: it.qty,
+                          vatRate: it.vatRate ?? 22,
+                          source: 'totalVat',
+                          value: roundMoney(Number(e.target.value)),
                         });
+                        void patchItem(it.id, vat);
                       }}
                     />
                   </td>

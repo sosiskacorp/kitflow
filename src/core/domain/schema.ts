@@ -87,11 +87,15 @@ export const LineItemSchema = z.object({
   checkStock: z.boolean().optional(),
   overrideSupplierId: z.string().optional(),
   ticketNo: z.string().optional(), // Номер заявки с хелпдеска (HD)
-  // Procurement / Journal fields
+  // Procurement / Journal fields (full УПД VAT breakdown, exact kopecks)
   supplierId: z.string().optional(),
   requestedDate: z.string().optional(), // YYYY-MM-DD
-  unitPriceVat: z.number().nonnegative().optional(),
-  totalAmount: z.number().nonnegative().optional(),
+  vatRate: z.number().min(0).max(100).optional(), // 22, 20, 10, 7, 5, or 0 ("Без НДС")
+  unitPriceExVat: z.number().nonnegative().optional(), // Цена без НДС, ₽
+  sumExVat: z.number().nonnegative().optional(), // Сумма без НДС, ₽
+  vatAmount: z.number().nonnegative().optional(), // Сумма НДС, ₽
+  unitPriceVat: z.number().nonnegative().optional(), // Цена с НДС, ₽
+  totalAmount: z.number().nonnegative().optional(), // Сумма с НДС, ₽
   invoiceNo: z.string().optional(), // "Счёт № 123 от 15.12.2026"
   contractSpec: z.string().optional(), // "без договора" / "Спецификация № 5"
   deliveryTerm: z.string().optional(),
@@ -225,6 +229,64 @@ export const PortableVaultFileSchema = z.object({
 export type PortableVaultFile = z.infer<typeof PortableVaultFileSchema>;
 
 export const UNIT_OPTIONS = ['шт.', 'пар', 'пара', 'компл.', 'уп.', 'мл'] as const;
+export const VAT_RATE_OPTIONS = [22, 20, 10, 7, 5, 0] as const;
+
+export function formatVatLabel(rate?: number): string {
+  if (rate === 0) return 'Без НДС';
+  if (rate === undefined || !Number.isFinite(rate)) return '22%';
+  return `${rate}%`;
+}
+
+export interface VatBreakdown {
+  vatRate: number;
+  unitPriceExVat: number;
+  sumExVat: number;
+  vatAmount: number;
+  unitPriceVat: number;
+  totalAmount: number;
+}
+
+/**
+ * Bidirectional exact-kopeck VAT calculator matching the official Russian УПД form.
+ * Guarantees `roundMoney(sumExVat + vatAmount) === totalAmount`.
+ */
+export function computeVatBreakdown(params: {
+  qty: number;
+  vatRate: number;
+  source: 'priceExVat' | 'sumExVat' | 'priceVat' | 'totalVat';
+  value: number;
+}): VatBreakdown {
+  const safeQty = Number.isFinite(params.qty) && params.qty > 0 ? params.qty : 0;
+  const vatRate = Number.isFinite(params.vatRate) && params.vatRate >= 0 ? params.vatRate : 0;
+  const v = Number.isFinite(params.value) && params.value >= 0 ? params.value : 0;
+  const factor = 1 + vatRate / 100;
+
+  if (params.source === 'priceExVat') {
+    const unitPriceExVat = roundMoney(v);
+    const sumExVat = roundMoney(unitPriceExVat * safeQty);
+    const vatAmount = vatRate > 0 ? roundMoney(sumExVat * (vatRate / 100)) : 0;
+    const totalAmount = roundMoney(sumExVat + vatAmount);
+    const unitPriceVat = safeQty > 0 ? roundMoney(totalAmount / safeQty) : roundMoney(unitPriceExVat * factor);
+    return { vatRate, unitPriceExVat, sumExVat, vatAmount, unitPriceVat, totalAmount };
+  }
+
+  if (params.source === 'sumExVat') {
+    const sumExVat = roundMoney(v);
+    const vatAmount = vatRate > 0 ? roundMoney(sumExVat * (vatRate / 100)) : 0;
+    const totalAmount = roundMoney(sumExVat + vatAmount);
+    const unitPriceExVat = safeQty > 0 ? roundMoney(sumExVat / safeQty) : 0;
+    const unitPriceVat = safeQty > 0 ? roundMoney(totalAmount / safeQty) : 0;
+    return { vatRate, unitPriceExVat, sumExVat, vatAmount, unitPriceVat, totalAmount };
+  }
+
+  const totalAmount =
+    params.source === 'priceVat' ? roundMoney(roundMoney(v) * safeQty) : roundMoney(v);
+  const sumExVat = vatRate > 0 ? roundMoney(totalAmount / factor) : totalAmount;
+  const vatAmount = roundMoney(totalAmount - sumExVat);
+  const unitPriceExVat = safeQty > 0 ? roundMoney(sumExVat / safeQty) : 0;
+  const unitPriceVat = safeQty > 0 ? roundMoney(totalAmount / safeQty) : roundMoney(v);
+  return { vatRate, unitPriceExVat, sumExVat, vatAmount, unitPriceVat, totalAmount };
+}
 
 export function makeId(prefix = 'id'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

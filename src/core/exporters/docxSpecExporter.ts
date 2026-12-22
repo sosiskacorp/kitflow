@@ -11,7 +11,7 @@ import {
   WidthType,
 } from 'docx';
 import { base64ToBytes } from '../crypto/encoding';
-import { formatRuDate, type Supplier } from '../domain/schema';
+import { computeVatBreakdown, formatRuDate, roundMoney, type Supplier } from '../domain/schema';
 
 export interface SpecificationLineInput {
   index: number;
@@ -20,6 +20,7 @@ export interface SpecificationLineInput {
   article?: string;
   unit: string;
   qty: number;
+  vatRate?: number;
   unitPriceVat: number;
   department?: string;
   memoNumber?: string;
@@ -58,9 +59,19 @@ function cell(text: string, opts?: { bold?: boolean; align?: (typeof AlignmentTy
  * Generates a clean Word (.docx) Specification document purely in the browser (NO VBA macros!).
  */
 export async function exportSpecificationToDocx(input: SpecificationDocInput): Promise<Uint8Array> {
-  const total = input.lines.reduce((acc, l) => acc + l.qty * l.unitPriceVat, 0);
+  const lineBreakdowns = input.lines.map((l) =>
+    computeVatBreakdown({
+      qty: l.qty,
+      vatRate: l.vatRate ?? 22,
+      source: 'priceVat',
+      value: l.unitPriceVat,
+    }),
+  );
+  const totalExVat = roundMoney(lineBreakdowns.reduce((acc, b) => acc + b.sumExVat, 0));
+  const totalVat = roundMoney(lineBreakdowns.reduce((acc, b) => acc + b.vatAmount, 0));
+  const total = roundMoney(lineBreakdowns.reduce((acc, b) => acc + b.totalAmount, 0));
   const fmtMoney = (v: number) =>
-    v.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    roundMoney(v).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const headerRow = new TableRow({
     tableHeader: true,
@@ -95,6 +106,32 @@ export async function exportSpecificationToDocx(input: SpecificationDocInput): P
         ],
       }),
   );
+
+  const totalExVatRow = new TableRow({
+    children: [
+      cell('', { bold: true }),
+      cell('', { bold: true }),
+      cell('ИТОГО без НДС:', { bold: true, align: AlignmentType.RIGHT }),
+      cell('', { bold: true }),
+      cell('', { bold: true }),
+      cell('', { bold: true }),
+      cell('', { bold: true }),
+      cell(fmtMoney(totalExVat), { bold: true, align: AlignmentType.RIGHT }),
+    ],
+  });
+
+  const totalVatRow = new TableRow({
+    children: [
+      cell('', { bold: true }),
+      cell('', { bold: true }),
+      cell('В том числе НДС:', { bold: true, align: AlignmentType.RIGHT }),
+      cell('', { bold: true }),
+      cell('', { bold: true }),
+      cell('', { bold: true }),
+      cell('', { bold: true }),
+      cell(fmtMoney(totalVat), { bold: true, align: AlignmentType.RIGHT }),
+    ],
+  });
 
   const totalRow = new TableRow({
     children: [
@@ -162,13 +199,13 @@ export async function exportSpecificationToDocx(input: SpecificationDocInput): P
           }),
           new Table({
             width: { size: 100, type: WidthType.PERCENTAGE },
-            rows: [headerRow, ...dataRows, totalRow],
+            rows: [headerRow, ...dataRows, totalExVatRow, totalVatRow, totalRow],
           }),
           new Paragraph({
             spacing: { before: 200, after: 100 },
             children: [
               new TextRun({
-                text: `Общая сумма Спецификации составляет: ${fmtMoney(total)} руб. (в том числе НДС).`,
+                text: `Общая сумма Спецификации составляет: ${fmtMoney(total)} руб. (без НДС: ${fmtMoney(totalExVat)} руб., НДС: ${fmtMoney(totalVat)} руб.).`,
                 bold: true,
                 size: 22,
                 font: 'Times New Roman',

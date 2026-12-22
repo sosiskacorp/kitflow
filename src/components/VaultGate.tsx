@@ -106,7 +106,7 @@ export function VaultGate({
           <div>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
               <span style={{ fontSize: 19, fontWeight: 700, letterSpacing: '-0.02em' }}>KitFlow</span>
-              <span className="muted" style={{ fontSize: 11 }}>v1.8.0</span>
+              <span className="muted" style={{ fontSize: 11 }}>v1.9.0</span>
             </div>
             <div className="muted" style={{ fontSize: 12 }}>
               Локальное рабочее пространство для заявок

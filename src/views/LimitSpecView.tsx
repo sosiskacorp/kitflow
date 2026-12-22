@@ -49,6 +49,7 @@ export function LimitSpecView({ doc, onNotify }: LimitSpecViewProps) {
         article: articles[it.id] ?? it.article ?? '',
         unit: it.unit,
         qty: it.qty,
+        vatRate: it.vatRate ?? 22,
         unitPriceVat: Number((prices[it.id] ?? '').replace(',', '.')) || it.unitPriceVat || 0,
         department: memoMap.get(it.memoId)?.department,
         memoNumber: memoMap.get(it.memoId)?.number,
