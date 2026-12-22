@@ -1,0 +1,184 @@
+import {
+  decryptBytes,
+  decryptJson,
+  encryptBytes,
+  encryptJson,
+} from '../core/crypto/envelope';
+import type {
+  EncryptedEnvelope,
+  VaultDocument,
+  VaultHeader,
+} from '../core/domain/schema';
+
+export interface VaultStorage {
+  getHeader(): Promise<VaultHeader | null>;
+  setHeader(header: VaultHeader): Promise<void>;
+  loadDocument(dek: CryptoKey): Promise<VaultDocument | null>;
+  saveDocument(dek: CryptoKey, doc: VaultDocument): Promise<void>;
+  putAttachment(dek: CryptoKey, id: string, bytes: Uint8Array): Promise<void>;
+  getAttachment(dek: CryptoKey, id: string): Promise<Uint8Array | null>;
+  deleteAttachment(id: string): Promise<void>;
+  getRawEnvelope(): Promise<EncryptedEnvelope | null>;
+  destroyVault(): Promise<void>;
+}
+
+const DB_NAME = 'siz-vault-db';
+const DB_VERSION = 1;
+const STORE_META = 'meta';
+const STORE_RECORDS = 'records';
+const STORE_ATTACHMENTS = 'attachments';
+
+const KEY_HEADER = 'vault-header-v1';
+const KEY_DOC = 'vault-doc-v1';
+const AAD_DOC = 'records:vault-doc-v1:v1';
+
+let cachedDb: Promise<IDBDatabase> | null = null;
+
+function openVaultDb(): Promise<IDBDatabase> {
+  if (cachedDb) return cachedDb;
+  cachedDb = new Promise<IDBDatabase>((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_META)) db.createObjectStore(STORE_META);
+      if (!db.objectStoreNames.contains(STORE_RECORDS)) db.createObjectStore(STORE_RECORDS);
+      if (!db.objectStoreNames.contains(STORE_ATTACHMENTS)) db.createObjectStore(STORE_ATTACHMENTS);
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        cachedDb = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      cachedDb = null;
+      reject(req.error);
+    };
+  });
+  return cachedDb;
+}
+
+function idbGet<T>(storeName: string, key: string): Promise<T | null> {
+  return openVaultDb().then(
+    (db) =>
+      new Promise<T | null>((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).get(key);
+        req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
+        req.onerror = () => reject(req.error);
+      }),
+  );
+}
+
+function idbPut<T>(storeName: string, key: string, value: T): Promise<void> {
+  return openVaultDb().then(
+    (db) =>
+      new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readwrite');
+        const req = tx.objectStore(storeName).put(value, key);
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error);
+      }),
+  );
+}
+
+function idbDelete(storeName: string, key: string): Promise<void> {
+  return openVaultDb().then(
+    (db) =>
+      new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readwrite');
+        const req = tx.objectStore(storeName).delete(key);
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error);
+      }),
+  );
+}
+
+/**
+ * Production IndexedDB storage: stores ONLY AES-256-GCM ciphertext blobs.
+ * Never writes any business data or PII to localStorage.
+ */
+export const encryptedIndexedDbStore: VaultStorage = {
+  getHeader: () => idbGet<VaultHeader>(STORE_META, KEY_HEADER),
+  setHeader: (header) => idbPut(STORE_META, KEY_HEADER, header),
+  getRawEnvelope: () => idbGet<EncryptedEnvelope>(STORE_RECORDS, KEY_DOC),
+
+  async loadDocument(dek: CryptoKey): Promise<VaultDocument | null> {
+    const env = await idbGet<EncryptedEnvelope>(STORE_RECORDS, KEY_DOC);
+    if (!env) return null;
+    return decryptJson<VaultDocument>(dek, env, AAD_DOC);
+  },
+
+  async saveDocument(dek: CryptoKey, doc: VaultDocument): Promise<void> {
+    const env = await encryptJson(dek, doc, AAD_DOC);
+    await idbPut(STORE_RECORDS, KEY_DOC, env);
+  },
+
+  async putAttachment(dek: CryptoKey, id: string, bytes: Uint8Array): Promise<void> {
+    const env = await encryptBytes(dek, bytes, `attachments:${id}:v1`);
+    await idbPut(STORE_ATTACHMENTS, id, env);
+  },
+
+  async getAttachment(dek: CryptoKey, id: string): Promise<Uint8Array | null> {
+    const env = await idbGet<EncryptedEnvelope>(STORE_ATTACHMENTS, id);
+    if (!env) return null;
+    return decryptBytes(dek, env, `attachments:${id}:v1`);
+  },
+
+  deleteAttachment: (id: string) => idbDelete(STORE_ATTACHMENTS, id),
+
+  async destroyVault(): Promise<void> {
+    const db = await openVaultDb();
+    db.close();
+    cachedDb = null;
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.deleteDatabase(DB_NAME);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+      req.onblocked = () => resolve();
+    });
+  },
+};
+
+/** In-memory encrypted store for fast, isolated unit tests (Liskov-substitutable). */
+export function createMemoryVaultStore(): VaultStorage {
+  let header: VaultHeader | null = null;
+  let docEnv: EncryptedEnvelope | null = null;
+  const attachments = new Map<string, EncryptedEnvelope>();
+
+  return {
+    async getHeader() {
+      return header;
+    },
+    async setHeader(next) {
+      header = next;
+    },
+    async getRawEnvelope() {
+      return docEnv;
+    },
+    async loadDocument(dek) {
+      if (!docEnv) return null;
+      return decryptJson<VaultDocument>(dek, docEnv, AAD_DOC);
+    },
+    async saveDocument(dek, doc) {
+      docEnv = await encryptJson(dek, doc, AAD_DOC);
+    },
+    async putAttachment(dek, id, bytes) {
+      attachments.set(id, await encryptBytes(dek, bytes, `attachments:${id}:v1`));
+    },
+    async getAttachment(dek, id) {
+      const env = attachments.get(id);
+      if (!env) return null;
+      return decryptBytes(dek, env, `attachments:${id}:v1`);
+    },
+    async deleteAttachment(id) {
+      attachments.delete(id);
+    },
+    async destroyVault() {
+      header = null;
+      docEnv = null;
+      attachments.clear();
+    },
+  };
+}

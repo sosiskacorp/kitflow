@@ -1,0 +1,235 @@
+import { z } from 'zod';
+
+export const ITEM_STATUSES = [
+  'draft',
+  'to_order',
+  'requested',
+  'invoiced',
+  'paid',
+  'partial_received',
+  'received',
+  'in_stock',
+  'cancelled',
+] as const;
+
+export const ItemStatusSchema = z.enum(ITEM_STATUSES);
+export type ItemStatus = z.infer<typeof ItemStatusSchema>;
+
+export const STATUS_META: Record<
+  ItemStatus,
+  { label: string; shortLabel: string; tone: 'neutral' | 'info' | 'warn' | 'success' | 'danger' }
+> = {
+  draft: { label: 'Черновик', shortLabel: 'Черновик', tone: 'neutral' },
+  to_order: { label: 'К заказу', shortLabel: 'К заказу', tone: 'info' },
+  requested: { label: 'Запрос отправлен (заказано)', shortLabel: 'Заказано', tone: 'warn' },
+  invoiced: { label: 'Счёт получен', shortLabel: 'Счёт', tone: 'warn' },
+  paid: { label: 'Оплачено', shortLabel: 'Оплачено', tone: 'info' },
+  partial_received: { label: 'Частично на складе', shortLabel: 'Частично', tone: 'danger' },
+  received: { label: 'Закрыто / На складе', shortLabel: 'Принято', tone: 'success' },
+  in_stock: { label: 'В наличии на складе', shortLabel: 'Склад', tone: 'success' },
+  cancelled: { label: 'Отменено', shortLabel: 'Отмена', tone: 'neutral' },
+};
+
+/** Only `to_order` items go into active supplier order baskets and generated request letters. */
+export function isActiveForOrder(status: ItemStatus): boolean {
+  return status === 'to_order';
+}
+
+export function isOrderedOrClosed(status: ItemStatus): boolean {
+  return (
+    status === 'requested' ||
+    status === 'invoiced' ||
+    status === 'paid' ||
+    status === 'partial_received' ||
+    status === 'received' ||
+    status === 'in_stock' ||
+    status === 'cancelled'
+  );
+}
+
+export const AttachmentRefSchema = z.object({
+  id: z.string(),
+  fileName: z.string(),
+  mimeType: z.string(),
+  sizeBytes: z.number().nonnegative(),
+  sha256: z.string(),
+  uploadedAt: z.string(),
+});
+export type AttachmentRef = z.infer<typeof AttachmentRefSchema>;
+
+export const RequestMemoSchema = z.object({
+  id: z.string(),
+  seqNo: z.number().int().positive().optional(),
+  ovsNo: z.string().optional(),
+  number: z.string().min(1),
+  date: z.string().optional(), // YYYY-MM-DD
+  incomingNo: z.string().optional(),
+  department: z.string().default(''),
+  author: z.string().optional(),
+  note: z.string().optional(),
+  attachment: AttachmentRefSchema.optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type RequestMemo = z.infer<typeof RequestMemoSchema>;
+
+export const LineItemSchema = z.object({
+  id: z.string(),
+  memoId: z.string(),
+  status: ItemStatusSchema,
+  recipient: z.string().optional(), // Для кого (ФИО)
+  name: z.string().min(1),
+  size: z.string().optional(),
+  qty: z.number().positive(),
+  unit: z.string().default('шт.'),
+  article: z.string().optional(),
+  note: z.string().optional(),
+  checkStock: z.boolean().optional(),
+  overrideSupplierId: z.string().optional(),
+  // Procurement / Journal fields
+  supplierId: z.string().optional(),
+  requestedDate: z.string().optional(), // YYYY-MM-DD
+  unitPriceVat: z.number().nonnegative().optional(),
+  totalAmount: z.number().nonnegative().optional(),
+  invoiceNo: z.string().optional(), // "Счёт № 123 от 15.12.2026"
+  contractSpec: z.string().optional(), // "без договора" / "Спецификация № 5"
+  deliveryTerm: z.string().optional(),
+  paidDate: z.string().optional(),
+  receivedQty: z.number().nonnegative().optional(),
+  receivedDate: z.string().optional(),
+  updNo: z.string().optional(),
+  journalComment: z.string().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type LineItem = z.infer<typeof LineItemSchema>;
+
+export const SupplierSchema = z.object({
+  id: z.string(),
+  name: z.string().min(1),
+  workForm: z.string().default('Без договора, по счёту'),
+  assortment: z.string().default(''),
+  email: z.string().default(''),
+  letterPhrase: z
+    .string()
+    .default('Просим выставить счёт на оплату и сообщить срок поставки и наличие в нужных размерах:'),
+  hasContract: z.boolean().default(false),
+  contractNo: z.string().default(''),
+  contractDate: z.string().optional(), // YYYY-MM-DD
+  sortOrder: z.number().int().default(100),
+});
+export type Supplier = z.infer<typeof SupplierSchema>;
+
+export const MatchingRuleSchema = z.object({
+  id: z.string(),
+  keyword: z.string().min(1),
+  group: z.string().default('Прочее'),
+  primarySupplierId: z.string(),
+  alternativeSupplierId: z.string().optional(),
+  hint: z.string().default(''),
+});
+export type MatchingRule = z.infer<typeof MatchingRuleSchema>;
+
+export const SignatureSettingsSchema = z.object({
+  organization: z.string().default('Организация'),
+  fullName: z.string().default(''),
+  position: z.string().default('специалист по закупкам'),
+  phone: z.string().default(''),
+  email: z.string().default(''),
+});
+export type SignatureSettings = z.infer<typeof SignatureSettingsSchema>;
+
+export const LimitSettingsSchema = z.object({
+  monthlyLimitRub: z.number().positive().default(200_000),
+  mode: z.enum(['per_supplier', 'global']).default('per_supplier'),
+  warningThreshold: z.number().min(0.1).max(1).default(0.8),
+  activeYear: z.number().int().min(2020).max(2100).default(2026),
+});
+export type LimitSettings = z.infer<typeof LimitSettingsSchema>;
+
+export const SecuritySettingsSchema = z.object({
+  autoLockMinutes: z.number().int().min(1).max(120).default(10),
+  lockOnHidden: z.boolean().default(true),
+  privacyModeDefault: z.boolean().default(false),
+});
+export type SecuritySettings = z.infer<typeof SecuritySettingsSchema>;
+
+export const AuditEntrySchema = z.object({
+  seq: z.number().int().positive(),
+  ts: z.string(),
+  action: z.string(),
+  entityType: z.string(),
+  entityId: z.string(),
+  summary: z.string(),
+  prevHash: z.string(),
+  hash: z.string(),
+});
+export type AuditEntry = z.infer<typeof AuditEntrySchema>;
+
+export const VaultDocumentSchema = z.object({
+  schemaVersion: z.literal(1),
+  updatedAt: z.string(),
+  memos: z.array(RequestMemoSchema),
+  items: z.array(LineItemSchema),
+  suppliers: z.array(SupplierSchema),
+  rules: z.array(MatchingRuleSchema),
+  signature: SignatureSettingsSchema,
+  limits: LimitSettingsSchema,
+  security: SecuritySettingsSchema,
+  auditLog: z.array(AuditEntrySchema),
+});
+export type VaultDocument = z.infer<typeof VaultDocumentSchema>;
+
+export const EncryptedEnvelopeSchema = z.object({
+  v: z.literal(1),
+  alg: z.literal('AES-256-GCM'),
+  iv: z.string(),
+  ciphertext: z.string(),
+  aad: z.string(),
+});
+export type EncryptedEnvelope = z.infer<typeof EncryptedEnvelopeSchema>;
+
+export const VaultHeaderSchema = z.object({
+  v: z.literal(1),
+  kdf: z.literal('PBKDF2-SHA256'),
+  iterations: z.number().int().min(10_000),
+  salt: z.string(),
+  wrappedDekIv: z.string(),
+  wrappedDekCiphertext: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type VaultHeader = z.infer<typeof VaultHeaderSchema>;
+
+export const PortableVaultFileSchema = z.object({
+  format: z.literal('SIZVAULT'),
+  version: z.literal(1),
+  header: VaultHeaderSchema,
+  payload: EncryptedEnvelopeSchema,
+  exportedAt: z.string(),
+});
+export type PortableVaultFile = z.infer<typeof PortableVaultFileSchema>;
+
+export const UNIT_OPTIONS = ['шт.', 'пар', 'пара', 'компл.', 'уп.', 'мл'] as const;
+
+export function makeId(prefix = 'id'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+export function todayIsoDate(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function formatRuDate(iso?: string): string {
+  if (!iso) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!m) return iso;
+  return `${m[3]}.${m[2]}.${m[1]}`;
+}

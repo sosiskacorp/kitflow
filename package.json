@@ -1,0 +1,49 @@
+{
+  "name": "siz-vault",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Zero-Knowledge Local-First PWA для учёта заявок на спецодежду и СИЗ: шифрование IndexedDB (AES-256-GCM), локальный OCR PDF/DOCX, автоподбор поставщиков, лимиты, письма и спецификации без макросов.",
+  "homepage": "https://sosiskacorp.github.io/siz-vault/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sosiskacorp/siz-vault.git"
+  },
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "ocr:assets": "node scripts/copy-ocr-assets.mjs",
+    "postinstall": "node scripts/copy-ocr-assets.mjs",
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/copy-ocr-assets.mjs && tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "node scripts/e2e-verify.mjs",
+    "verify:release": "npm run typecheck && npm test && npm run build && npm run test:e2e"
+  },
+  "dependencies": {
+    "docx": "^9.5.1",
+    "fflate": "^0.8.2",
+    "lucide-react": "^0.475.0",
+    "pdfjs-dist": "^5.0.375",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tesseract.js": "^6.0.1",
+    "xlsx": "^0.18.5",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/rus": "^1.0.0",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "jsdom": "^26.0.0",
+    "playwright-core": "^1.50.1",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vite-plugin-pwa": "^0.21.1",
+    "vitest": "^3.0.7"
+  }
+}

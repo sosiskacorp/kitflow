@@ -1,0 +1,415 @@
+import React, { useState } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  Fingerprint,
+  KeyRound,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import { verifyAuditChain, type AuditVerificationResult } from '../core/crypto/audit';
+import { encryptVaultFile } from '../core/crypto/envelope';
+import { todayIsoDate, type VaultDocument } from '../core/domain/schema';
+import { exportVaultToXlsx } from '../core/exporters/xlsxExporter';
+import { downloadBytes, downloadText } from '../utils/download';
+
+interface SettingsViewProps {
+  doc: VaultDocument;
+  biometricAvailable: boolean;
+  biometricEnabled: boolean;
+  onUpdateDoc: (
+    updater: (prev: VaultDocument) => VaultDocument,
+    audit?: { action: string; entityType: string; entityId: string; summary: string },
+  ) => Promise<void>;
+  onEnableBiometric: () => Promise<void>;
+  onDisableBiometric: () => void;
+  onChangePassphrase: (oldPass: string, newPass: string) => Promise<void>;
+  onDestroyVault: () => Promise<void>;
+  onNotify: (msg: string) => void;
+}
+
+export function SettingsView({
+  doc,
+  biometricAvailable,
+  biometricEnabled,
+  onUpdateDoc,
+  onEnableBiometric,
+  onDisableBiometric,
+  onChangePassphrase,
+  onDestroyVault,
+  onNotify,
+}: SettingsViewProps) {
+  const [backupPass, setBackupPass] = useState('');
+  const [oldPass, setOldPass] = useState('');
+  const [newPass, setNewPass] = useState('');
+  const [passMsg, setPassMsg] = useState<string | null>(null);
+  const [auditResult, setAuditResult] = useState<AuditVerificationResult | null>(null);
+  const [confirmDestroy, setConfirmDestroy] = useState('');
+
+  const handleExportSizVault = async () => {
+    if (backupPass.length < 8) {
+      onNotify('Введите пароль от 8 символов для шифрования резервной копии.');
+      return;
+    }
+    const raw = await encryptVaultFile(doc, backupPass);
+    downloadText(raw, `siz-vault-backup-${todayIsoDate()}.sizvault`, 'application/json');
+    setBackupPass('');
+    onNotify('Зашифрованный контейнер .sizvault сохранён');
+  };
+
+  const handleExportXlsx = async () => {
+    const bytes = await exportVaultToXlsx(doc);
+    downloadBytes(
+      bytes,
+      `Заявки_Спецодежда_${todayIsoDate()}.xlsx`,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    await onUpdateDoc((prev) => prev, {
+      action: 'XLSX_EXPORTED',
+      entityType: 'vault',
+      entityId: 'export',
+      summary: `Экспорт в открытый Excel (${doc.items.length} поз.)`,
+    });
+    onNotify('Книга Excel (.xlsx) выгружена');
+  };
+
+  const handleChangePass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPassMsg(null);
+    try {
+      await onChangePassphrase(oldPass, newPass);
+      setOldPass('');
+      setNewPass('');
+      setPassMsg('Мастер-пароль успешно изменён (DEK переобёрнут).');
+    } catch (err) {
+      setPassMsg(err instanceof Error ? err.message : 'Ошибка смены пароля');
+    }
+  };
+
+  const handleVerifyAudit = async () => {
+    const res = await verifyAuditChain(doc.auditLog);
+    setAuditResult(res);
+  };
+
+  return (
+    <>
+      <div className="grid-2">
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="card-title">
+            <span className="row-inline">
+              <Download size={16} /> Резервное копирование
+            </span>
+          </div>
+          <div className="field">
+            <label className="field-label">Зашифрованный контейнер .sizvault (рекомендуется для ИБ)</label>
+            <div className="row-inline">
+              <input
+                className="input"
+                type="password"
+                placeholder="Пароль контейнера (мин. 8 симв.)"
+                value={backupPass}
+                onChange={(e) => setBackupPass(e.target.value)}
+              />
+              <button className="btn btn-primary" onClick={() => void handleExportSizVault()}>
+                Скачать
+              </button>
+            </div>
+          </div>
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+            <div className="alert alert-warn" style={{ fontSize: 12, marginBottom: 8 }}>
+              <ShieldAlert size={15} style={{ flexShrink: 0 }} />
+              <span>
+                Экспорт в Excel (<code>.xlsx</code>) создаёт <strong>незашифрованный</strong> файл
+                (с защитой от Formula Injection). Передавайте его только по защищённым каналам.
+              </span>
+            </div>
+            <button className="btn" onClick={() => void handleExportXlsx()}>
+              <FileSpreadsheet size={15} /> Экспорт в Excel (.xlsx)
+            </button>
+          </div>
+        </div>
+
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="card-title">
+            <span className="row-inline">
+              <KeyRound size={16} /> Безопасность и пароль
+            </span>
+          </div>
+          <form onSubmit={handleChangePass} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <input
+              className="input"
+              type="password"
+              placeholder="Текущий мастер-пароль"
+              value={oldPass}
+              onChange={(e) => setOldPass(e.target.value)}
+            />
+            <input
+              className="input"
+              type="password"
+              placeholder="Новый мастер-пароль (мин. 8 симв.)"
+              value={newPass}
+              onChange={(e) => setNewPass(e.target.value)}
+            />
+            <button type="submit" className="btn">
+              Сменить мастер-пароль
+            </button>
+            {passMsg && <div className="muted" style={{ fontSize: 12.5 }}>{passMsg}</div>}
+          </form>
+
+          <div className="row-inline" style={{ justifyContent: 'space-between', marginTop: 6 }}>
+            <span className="muted" style={{ fontSize: 12.5 }}>
+              Автоблокировка при бездействии (мин.)
+            </span>
+            <input
+              className="input num"
+              type="number"
+              min="1"
+              max="120"
+              style={{ width: 76 }}
+              value={doc.security.autoLockMinutes}
+              onChange={(e) =>
+                void onUpdateDoc((prev) => ({
+                  ...prev,
+                  security: { ...prev.security, autoLockMinutes: Math.max(1, Number(e.target.value) || 10) },
+                }))
+              }
+            />
+          </div>
+
+          <label className="row-inline" style={{ fontSize: 12.5 }}>
+            <input
+              type="checkbox"
+              checked={doc.security.lockOnHidden}
+              onChange={(e) =>
+                void onUpdateDoc((prev) => ({
+                  ...prev,
+                  security: { ...prev.security, lockOnHidden: e.target.checked },
+                }))
+              }
+            />
+            <span>Блокировать сейф при сворачивании вкладки</span>
+          </label>
+
+          {biometricAvailable && (
+            <button
+              className="btn"
+              onClick={() => (biometricEnabled ? onDisableBiometric() : void onEnableBiometric())}
+            >
+              <Fingerprint size={15} />
+              {biometricEnabled ? 'Отключить биометрию' : 'Привязать Windows Hello / биометрию'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="grid-2">
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="card-title">Подпись в письмах поставщикам</div>
+          <div className="field">
+            <label className="field-label">Организация</label>
+            <input
+              className="input pii"
+              value={doc.signature.organization}
+              onChange={(e) =>
+                void onUpdateDoc((prev) => ({
+                  ...prev,
+                  signature: { ...prev.signature, organization: e.target.value },
+                }))
+              }
+            />
+          </div>
+          <div className="field">
+            <label className="field-label">ФИО</label>
+            <input
+              className="input pii"
+              value={doc.signature.fullName}
+              onChange={(e) =>
+                void onUpdateDoc((prev) => ({
+                  ...prev,
+                  signature: { ...prev.signature, fullName: e.target.value },
+                }))
+              }
+            />
+          </div>
+          <div className="field">
+            <label className="field-label">Должность</label>
+            <input
+              className="input"
+              value={doc.signature.position}
+              onChange={(e) =>
+                void onUpdateDoc((prev) => ({
+                  ...prev,
+                  signature: { ...prev.signature, position: e.target.value },
+                }))
+              }
+            />
+          </div>
+          <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
+            <div className="field">
+              <label className="field-label">Телефон</label>
+              <input
+                className="input pii"
+                value={doc.signature.phone}
+                onChange={(e) =>
+                  void onUpdateDoc((prev) => ({
+                    ...prev,
+                    signature: { ...prev.signature, phone: e.target.value },
+                  }))
+                }
+              />
+            </div>
+            <div className="field">
+              <label className="field-label">E-mail</label>
+              <input
+                className="input pii"
+                value={doc.signature.email}
+                onChange={(e) =>
+                  void onUpdateDoc((prev) => ({
+                    ...prev,
+                    signature: { ...prev.signature, email: e.target.value },
+                  }))
+                }
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="card-title">Параметры лимитов</div>
+          <div className="field">
+            <label className="field-label">Месячный лимит без договора, ₽</label>
+            <input
+              className="input num"
+              type="number"
+              min="1000"
+              step="1000"
+              value={doc.limits.monthlyLimitRub}
+              onChange={(e) =>
+                void onUpdateDoc((prev) => ({
+                  ...prev,
+                  limits: { ...prev.limits, monthlyLimitRub: Number(e.target.value) || 200_000 },
+                }))
+              }
+            />
+          </div>
+          <div className="field">
+            <label className="field-label">Режим расчёта</label>
+            <select
+              className="select"
+              value={doc.limits.mode}
+              onChange={(e) =>
+                void onUpdateDoc((prev) => ({
+                  ...prev,
+                  limits: {
+                    ...prev.limits,
+                    mode: e.target.value === 'global' ? 'global' : 'per_supplier',
+                  },
+                }))
+              }
+            >
+              <option value="per_supplier">По каждому поставщику</option>
+              <option value="global">Общий по всем поставщикам</option>
+            </select>
+          </div>
+          <div className="field">
+            <label className="field-label">Год таблицы лимитов</label>
+            <input
+              className="input num"
+              type="number"
+              min="2020"
+              max="2100"
+              value={doc.limits.activeYear}
+              onChange={(e) =>
+                void onUpdateDoc((prev) => ({
+                  ...prev,
+                  limits: { ...prev.limits, activeYear: Number(e.target.value) || 2026 },
+                }))
+              }
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div className="card-title">
+          <span className="row-inline">
+            <ShieldCheck size={16} /> Неизменяемый журнал аудита (SHA-256 hash chain)
+          </span>
+          <button className="btn btn-sm" onClick={() => void handleVerifyAudit()}>
+            Проверить целостность
+          </button>
+        </div>
+
+        {auditResult && (
+          <div className={`alert ${auditResult.valid ? 'alert-success' : 'alert-danger'}`}>
+            {auditResult.valid ? <CheckCircle2 size={16} /> : <ShieldAlert size={16} />}
+            <span>
+              {auditResult.valid
+                ? `Цепочка валидна! Проверено записей: ${auditResult.checkedCount}.`
+                : `Нарушение целостности: ${auditResult.reason}`}
+            </span>
+          </div>
+        )}
+
+        <div className="table-wrap" style={{ maxHeight: 260 }}>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Время</th>
+                <th>Действие</th>
+                <th>Описание</th>
+                <th>SHA-256</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...doc.auditLog].reverse().slice(0, 50).map((entry) => (
+                <tr key={entry.seq}>
+                  <td className="num">{entry.seq}</td>
+                  <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                    {entry.ts.replace('T', ' ').slice(0, 19)}
+                  </td>
+                  <td>
+                    <span className="badge badge-neutral">{entry.action}</span>
+                  </td>
+                  <td className="pii">{entry.summary}</td>
+                  <td className="mono muted">{entry.hash.slice(0, 12)}…</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="card" style={{ borderColor: 'var(--danger)' }}>
+        <div className="card-title" style={{ color: 'var(--danger)' }}>
+          <span className="row-inline">
+            <Trash2 size={16} /> Полное уничтожение сейфа (Crypto-Shredding)
+          </span>
+        </div>
+        <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
+          Безвозвратно удаляет IndexedDB базу и ключи на этом устройстве. Введите{' '}
+          <code>УДАЛИТЬ</code> для подтверждения.
+        </p>
+        <div className="toolbar">
+          <input
+            className="input"
+            style={{ maxWidth: 220 }}
+            placeholder="УДАЛИТЬ"
+            value={confirmDestroy}
+            onChange={(e) => setConfirmDestroy(e.target.value)}
+          />
+          <button
+            className="btn btn-danger"
+            disabled={confirmDestroy !== 'УДАЛИТЬ'}
+            onClick={() => void onDestroyVault()}
+          >
+            Уничтожить сейф
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
