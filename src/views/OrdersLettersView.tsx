@@ -105,7 +105,7 @@ export function OrdersLettersView({ doc, onUpdateDoc, onNotify }: OrdersLettersV
   }
 
   return (
-    <div className="grid-2" style={{ gridTemplateColumns: 'minmax(260px, 0.8fr) minmax(380px, 1.8fr)' }}>
+    <div className="letters-split">
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div className="card-title">Поставщики ({baskets.length})</div>
         {baskets.map((g) => {
@@ -141,7 +141,7 @@ export function OrdersLettersView({ doc, onUpdateDoc, onNotify }: OrdersLettersV
             <span className="badge badge-info">{letter.itemIds.length} поз. к заказу</span>
           </div>
 
-          <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
+          <div className="form-grid-2">
             <div className="field">
               <label className="field-label">E-mail поставщика</label>
               <div className="input pii" style={{ background: 'var(--bg-subtle)' }}>

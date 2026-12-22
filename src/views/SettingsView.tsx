@@ -320,7 +320,7 @@ export function SettingsView({
               }
             />
           </div>
-          <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
+          <div className="form-grid-2">
             <div className="field">
               <label className="field-label">Телефон</label>
               <input

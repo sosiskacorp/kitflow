@@ -152,7 +152,7 @@ export function CatalogView({ doc, onUpdateDoc, onNotify }: CatalogViewProps) {
             <div className="card-title">Добавить новое правило</div>
             <form onSubmit={handleAddRule} className="toolbar">
               <input
-                className="input"
+                className="input ctrl-responsive"
                 style={{ width: 200 }}
                 required
                 placeholder="Ключевое слово"
@@ -160,14 +160,14 @@ export function CatalogView({ doc, onUpdateDoc, onNotify }: CatalogViewProps) {
                 onChange={(e) => setKw(e.target.value)}
               />
               <input
-                className="input"
+                className="input ctrl-responsive"
                 style={{ width: 170 }}
                 placeholder="Группа"
                 value={grp}
                 onChange={(e) => setGrp(e.target.value)}
               />
               <select
-                className="select"
+                className="select ctrl-responsive"
                 style={{ width: 250 }}
                 value={supId || doc.suppliers[0]?.id || ''}
                 onChange={(e) => setSupId(e.target.value)}
@@ -256,7 +256,7 @@ export function CatalogView({ doc, onUpdateDoc, onNotify }: CatalogViewProps) {
             <div className="card-title">Добавить поставщика</div>
             <form onSubmit={handleAddSupplier} className="toolbar">
               <input
-                className="input"
+                className="input ctrl-responsive"
                 style={{ width: 250 }}
                 required
                 placeholder="Название ООО / АО / ИП"
@@ -264,7 +264,7 @@ export function CatalogView({ doc, onUpdateDoc, onNotify }: CatalogViewProps) {
                 onChange={(e) => setSName(e.target.value)}
               />
               <input
-                className="input"
+                className="input ctrl-responsive"
                 style={{ width: 210 }}
                 type="email"
                 placeholder="E-mail"
@@ -281,7 +281,7 @@ export function CatalogView({ doc, onUpdateDoc, onNotify }: CatalogViewProps) {
               </label>
               {sHasContract && (
                 <input
-                  className="input"
+                  className="input ctrl-responsive"
                   style={{ width: 150 }}
                   placeholder="№ договора"
                   value={sContractNo}

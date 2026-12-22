@@ -124,15 +124,80 @@ async function run() {
     await page.getByRole('button', { name: 'Войти', exact: true }).click();
     await page.locator('table').first().waitFor({ state: 'visible', timeout: 25000 });
 
-    // 9. Mobile viewport sanity check
-    const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
-    const mPage = await mobileCtx.newPage();
-    await mPage.goto(URL, { waitUntil: 'networkidle' });
-    await mPage.getByRole('button', { name: 'Начать работу' }).waitFor({ state: 'visible' });
+    // 9. Multi-device responsive viewport sweep on the unlocked app (7 device classes)
+    const viewports = [
+      { name: 'Smartwatch', width: 218, height: 250 },
+      { name: 'Small Phone', width: 320, height: 568 },
+      { name: 'iPhone Portrait', width: 390, height: 844 },
+      { name: 'iPhone Landscape', width: 844, height: 390 },
+      { name: 'iPad Portrait', width: 820, height: 1180 },
+      { name: 'Laptop', width: 1280, height: 800 },
+      { name: 'Ultrawide', width: 2560, height: 1080 },
+    ];
+
+    const assertNoOverflow = async (label) => {
+      const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      assert.ok(
+        scrollWidth <= innerWidth + 1,
+        `Horizontal overflow on ${label}: scrollWidth=${scrollWidth} > innerWidth=${innerWidth}`,
+      );
+    };
+
+    for (const vp of viewports) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.waitForTimeout(100);
+      await assertNoOverflow(`${vp.name} (${vp.width}x${vp.height})`);
+
+      if (vp.name === 'iPhone Portrait') {
+        await page.locator('.mobile-tabbar').getByRole('button', { name: 'Ещё' }).click();
+        await page.locator('.nav-sheet').waitFor({ state: 'visible', timeout: 5000 });
+        await page.locator('.nav-sheet').getByRole('button', { name: /Журнал/ }).click();
+        await assertNoOverflow('iPhone Portrait — Журнал');
+
+        await page.locator('.mobile-tabbar').getByRole('button', { name: 'Ещё' }).click();
+        await page.locator('.nav-sheet').getByRole('button', { name: /Лимит и спец\./ }).click();
+        await assertNoOverflow('iPhone Portrait — Лимит и спец.');
+
+        await page.locator('.mobile-tabbar').getByRole('button', { name: 'Ещё' }).click();
+        await page.locator('.nav-sheet').getByRole('button', { name: /Справочник/ }).click();
+        await assertNoOverflow('iPhone Portrait — Справочник');
+
+        await page.locator('.mobile-tabbar').getByRole('button', { name: /Заявки/ }).click();
+        await assertNoOverflow('iPhone Portrait — Заявки');
+      }
+
+      if (vp.name === 'Smartwatch') {
+        const tabbarVisible = await page.locator('.mobile-tabbar').isVisible();
+        assert.equal(tabbarVisible, false, 'Smartwatch mode must hide bottom tabbar');
+        await page.getByRole('button', { name: 'Меню разделов' }).click();
+        await page.locator('.nav-sheet').waitFor({ state: 'visible', timeout: 5000 });
+        await page.locator('.nav-sheet').getByRole('button', { name: /Обзор/ }).click();
+        await assertNoOverflow('Smartwatch — Обзор');
+
+        await page.getByRole('button', { name: 'Меню разделов' }).click();
+        await page.locator('.nav-sheet').getByRole('button', { name: /Журнал/ }).click();
+        await assertNoOverflow('Smartwatch — Журнал');
+
+        await page.getByRole('button', { name: 'Меню разделов' }).click();
+        await page.locator('.nav-sheet').getByRole('button', { name: /Заявки/ }).click();
+      }
+
+      if (vp.name === 'iPad Portrait') {
+        const sidebarBox = await page.locator('.sidebar').boundingBox();
+        assert.ok(sidebarBox && sidebarBox.width <= 84, `iPad sidebar should be compact icon-rail, got ${sidebarBox?.width}`);
+        await page.locator('.sidebar').getByTitle('Обзор').click();
+        await assertNoOverflow('iPad Portrait — Обзор');
+        await page.locator('.sidebar').getByTitle('Заявки').click();
+        await assertNoOverflow('iPad Portrait — Заявки');
+      }
+    }
 
     assert.equal(externalRequests.length, 0, `Forbidden external requests: ${externalRequests.join(', ')}`);
     assert.equal(errors.length, 0, `Runtime errors: ${errors.join(' | ')}`);
-    console.log('E2E VERIFY OK: zero external requests, zero plaintext leaks, lock/unlock + audit + mobile verified!');
+    console.log('E2E VERIFY OK: zero external requests, zero plaintext leaks, lock/unlock + audit + 7 responsive viewports verified!');
   } finally {
     await browser?.close();
     preview.kill();

@@ -939,7 +939,7 @@ export function RequestsView({
         </div>
 
         <div className="req-toolbar-bottom">
-          <div style={{ position: 'relative', flex: 1, minWidth: 210, maxWidth: 380 }}>
+          <div className="req-search" style={{ position: 'relative' }}>
             <Search
               size={15}
               style={{ position: 'absolute', left: 10, top: 9, color: 'var(--text-muted)' }}
@@ -958,7 +958,7 @@ export function RequestsView({
 
           {viewMode !== 'by_supplier' && (
             <select
-              className="select"
+              className="select ctrl-responsive"
               style={{ width: 205 }}
               value={supplierFilter}
               onChange={(e) => {
@@ -1017,7 +1017,7 @@ export function RequestsView({
             </span>
             <div className="row-inline" style={{ marginLeft: 'auto', flexWrap: 'wrap', gap: 6 }}>
               <input
-                className="input"
+                className="input ctrl-responsive"
                 style={{ width: 130, padding: '4px 8px', fontSize: 12.5 }}
                 placeholder="№ HD..."
                 value={bulkTicketNo}
@@ -1034,7 +1034,7 @@ export function RequestsView({
                 Проставить HD
               </button>
               <select
-                className="select"
+                className="select ctrl-responsive"
                 style={{ width: 190 }}
                 value={bulkStatus}
                 onChange={(e) => setBulkStatus(e.target.value as ItemStatus)}
@@ -1153,7 +1153,7 @@ export function RequestsView({
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <h3 className="card-title">Добавить позицию / новую СЗ</h3>
             <form onSubmit={handleAddItem} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
+              <div className="form-grid-3">
                 <div className="field">
                   <label className="field-label">Номер СЗ *</label>
                   <input
@@ -1195,7 +1195,7 @@ export function RequestsView({
                 />
               </div>
 
-              <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
+              <div className="form-grid-3">
                 <div className="field">
                   <label className="field-label">Размер</label>
                   <input

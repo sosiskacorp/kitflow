@@ -266,7 +266,7 @@ export function ProductCardDrawer({
             )}
           </div>
 
-          <div className="grid-2" style={{ gridTemplateColumns: '1.4fr 1fr' }}>
+          <div className="drawer-grid-2">
             <div className="field">
               <label className="field-label" htmlFor="drawer-title">
                 Название в карточке

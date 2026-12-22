@@ -111,7 +111,7 @@ export function LimitSpecView({ doc, onNotify }: LimitSpecViewProps) {
           </span>
         </div>
 
-        <div className="grid-2" style={{ gridTemplateColumns: '1.6fr 1fr 1fr' }}>
+        <div className="limit-grid-3">
           <div className="field">
             <label className="field-label">Поставщик</label>
             <select
@@ -174,7 +174,7 @@ export function LimitSpecView({ doc, onNotify }: LimitSpecViewProps) {
           </button>
         </div>
 
-        <div className="grid-2" style={{ gridTemplateColumns: '140px 1fr 1.6fr' }}>
+        <div className="spec-grid-3">
           <div className="field">
             <label className="field-label">№ спецификации</label>
             <input className="input" value={specNumber} onChange={(e) => setSpecNumber(e.target.value)} />

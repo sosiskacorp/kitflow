@@ -927,7 +927,7 @@ export function ImportView({
                 </button>
               </div>
 
-              <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
+              <div className="form-grid-2">
                 <div className="field">
                   <label className="field-label">№ УПД</label>
                   <input
@@ -947,7 +947,7 @@ export function ImportView({
                 </div>
               </div>
 
-              <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
+              <div className="form-grid-2">
                 <div className="field">
                   <label className="field-label">Продавец</label>
                   <input
@@ -1319,7 +1319,7 @@ export function ImportView({
                 </button>
               </div>
 
-              <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
+              <div className="form-grid-2">
                 <div className="field">
                   <label className="field-label">№ счёта</label>
                   <input
@@ -1339,7 +1339,7 @@ export function ImportView({
                 </div>
               </div>
 
-              <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
+              <div className="form-grid-2">
                 <div className="field">
                   <label className="field-label">Поставщик</label>
                   <input
@@ -1748,7 +1748,7 @@ export function ImportView({
                 </div>
               ))}
 
-              <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
+              <div className="form-grid-3">
                 <div className="field">
                   <label className="field-label">Номер СЗ</label>
                   <input

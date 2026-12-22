@@ -54,11 +54,11 @@ export function ScanViewer({
     });
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+  const updateLoupeFromClient = (clientX: number, clientY: number, el: HTMLDivElement) => {
     if (!loupeOn || !imageDataUrl) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+    const rect = el.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
     if (x < 0 || y < 0 || x > rect.width || y > rect.height) {
       setLoupePos(null);
       return;
@@ -71,6 +71,16 @@ export function ScanViewer({
       w: rect.width,
       h: rect.height,
     });
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    updateLoupeFromClient(e.clientX, e.clientY, e.currentTarget);
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    updateLoupeFromClient(touch.clientX, touch.clientY, e.currentTarget);
   };
 
   const renderToolbar = (inModal = false) => (
@@ -191,8 +201,8 @@ export function ScanViewer({
       );
     }
 
-    const lensW = isModal ? 300 : 250;
-    const lensH = isModal ? 210 : 180;
+    const lensW = Math.min(isModal ? 300 : 250, Math.max(120, Math.floor((loupePos?.w ?? 300) - 16)));
+    const lensH = Math.min(isModal ? 210 : 180, Math.max(100, Math.floor((loupePos?.h ?? 220) - 16)));
     const lensLeft = loupePos
       ? Math.max(8, Math.min(loupePos.w - lensW - 8, loupePos.x - lensW / 2))
       : 0;
@@ -205,7 +215,15 @@ export function ScanViewer({
         className={`scan-stage ${loupeOn ? 'loupe-active' : ''}`}
         onMouseMove={handleMouseMove}
         onMouseLeave={() => setLoupePos(null)}
-        style={{ position: 'relative', display: 'inline-block', maxWidth: '100%' }}
+        onTouchStart={handleTouchMove}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={() => setLoupePos(null)}
+        style={{
+          position: 'relative',
+          display: 'inline-block',
+          maxWidth: '100%',
+          touchAction: loupeOn ? 'none' : 'auto',
+        }}
       >
         <img
           src={imageDataUrl}
