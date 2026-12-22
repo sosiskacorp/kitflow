@@ -21,7 +21,18 @@ export interface RemoteEncryptedVault {
   envelope: EncryptedEnvelope;
 }
 
-export const CLOUD_CONFIG_STORAGE_KEY = 'kitflow-cloud-config-v1';
+/**
+ * Public Firebase web app configuration for KitFlow.
+ * Contains no secrets — access is strictly enforced by Firebase Auth and firestore.rules.
+ */
+export const DEFAULT_CLOUD_CONFIG: FirebaseCloudConfig = {
+  apiKey: 'AIzaSyAAi7calFKWowSAEKQvSKkxXyOfA8MRv1g',
+  authDomain: 'kitflow-a12b1.firebaseapp.com',
+  projectId: 'kitflow-a12b1',
+  storageBucket: 'kitflow-a12b1.firebasestorage.app',
+  messagingSenderId: '111740150259',
+  appId: '1:111740150259:web:7ef8690dc5635fc3203286',
+};
 
 const REQUIRED_KEYS: (keyof FirebaseCloudConfig)[] = [
   'apiKey',
@@ -82,6 +93,10 @@ export function parseFirebaseConfigInput(raw: string): FirebaseCloudConfig | nul
 }
 
 export function loadCloudConfig(): FirebaseCloudConfig | null {
+  if (import.meta.env.VITE_LOCAL_ONLY === '1') {
+    return null;
+  }
+
   const envApiKey = import.meta.env.VITE_FIREBASE_API_KEY as string | undefined;
   const envAuthDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined;
   const envProjectId = import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined;
@@ -99,23 +114,7 @@ export function loadCloudConfig(): FirebaseCloudConfig | null {
     };
   }
 
-  if (typeof localStorage === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(CLOUD_CONFIG_STORAGE_KEY);
-    if (!raw) return null;
-    return parseFirebaseConfigInput(raw);
-  } catch {
-    return null;
-  }
-}
-
-export function saveCloudConfigToStorage(config: FirebaseCloudConfig | null): void {
-  if (typeof localStorage === 'undefined') return;
-  if (!config) {
-    localStorage.removeItem(CLOUD_CONFIG_STORAGE_KEY);
-    return;
-  }
-  localStorage.setItem(CLOUD_CONFIG_STORAGE_KEY, JSON.stringify(config));
+  return DEFAULT_CLOUD_CONFIG;
 }
 
 export function normalizeLoginToEmail(login: string): string {

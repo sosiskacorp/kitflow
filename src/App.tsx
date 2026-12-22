@@ -107,7 +107,6 @@ export function App() {
         onCreate={vault.createVault}
         onUnlock={vault.unlockVault}
         onCloudLogin={vault.cloudLogin}
-        onSaveCloudConfig={vault.saveCloudConfig}
         onUnlockBiometric={vault.unlockWithBiometric}
         onRestoreVaultFile={vault.restoreFromVaultFile}
       />
@@ -264,12 +263,10 @@ export function App() {
               doc={doc}
               biometricAvailable={vault.biometricAvailable}
               biometricEnabled={vault.biometricEnabled}
-              cloudConfig={vault.cloudConfig}
               cloudUser={vault.cloudUser}
               syncStatus={vault.syncStatus}
               lastSyncedAt={vault.lastSyncedAt}
               syncError={vault.syncError}
-              onSaveCloudConfig={vault.saveCloudConfig}
               onSyncNow={vault.syncNow}
               onUpdateDoc={vault.updateDoc}
               onEnableBiometric={vault.enableBiometric}

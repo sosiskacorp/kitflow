@@ -20,7 +20,6 @@ import {
   cloudSignIn,
   cloudSignOut,
   loadCloudConfig,
-  saveCloudConfigToStorage,
   type CloudUser,
   type FirebaseCloudConfig,
 } from '../core/sync/firebaseSync';
@@ -51,7 +50,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       return null;
     }
   });
-  const [cloudConfig, setCloudConfig] = useState<FirebaseCloudConfig | null>(() => loadCloudConfig());
+  const [cloudConfig] = useState<FirebaseCloudConfig | null>(() => loadCloudConfig());
   const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('local');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
@@ -399,24 +398,6 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     [storage],
   );
 
-  const saveCloudConfig = useCallback(
-    (cfg: FirebaseCloudConfig | null) => {
-      saveCloudConfigToStorage(cfg);
-      setCloudConfig(cfg);
-      cloudConfigRef.current = cfg;
-      if (!cfg) {
-        setCloudUser(null);
-        setSyncStatus('local');
-        setLastSyncedAt(null);
-        setSyncError(null);
-        notify('Облачная синхронизация отключена');
-      } else {
-        notify('Конфигурация облака сохранена');
-      }
-    },
-    [notify],
-  );
-
   const cloudLogin = useCallback(
     async (login: string, password: string) => {
       const cfg = cloudConfigRef.current;
@@ -576,7 +557,6 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     syncStatus,
     lastSyncedAt,
     syncError,
-    saveCloudConfig,
     cloudLogin,
     syncNow,
     notify,
