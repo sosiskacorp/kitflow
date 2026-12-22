@@ -88,7 +88,7 @@ export function DashboardView({ doc, onNavigate }: DashboardViewProps) {
 
       {doc.items.length === 0 && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <h3 className="card-title">Сейф готов к работе</h3>
+          <h3 className="card-title">Рабочее пространство готово</h3>
           <p className="muted" style={{ margin: 0 }}>
             Загрузите вашу текущую таблицу Excel (<code>.xlsx</code>) со всеми 12 листами или
             импортируйте первую служебную записку в формате PDF / DOCX. Все данные останутся строго

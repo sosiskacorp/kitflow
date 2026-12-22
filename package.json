@@ -1,12 +1,12 @@
 {
-  "name": "siz-vault",
+  "name": "kitflow",
   "private": true,
-  "version": "1.0.0",
-  "description": "Zero-Knowledge Local-First PWA для учёта заявок на спецодежду и СИЗ: шифрование IndexedDB (AES-256-GCM), локальный OCR PDF/DOCX, автоподбор поставщиков, лимиты, письма и спецификации без макросов.",
-  "homepage": "https://sosiskacorp.github.io/siz-vault/",
+  "version": "1.1.0",
+  "description": "KitFlow — локальное PWA для удобной обработки заявок, импорта PDF/DOCX/Excel (включая оффлайн OCR), писем поставщикам и спецификаций без макросов.",
+  "homepage": "https://sosiskacorp.github.io/kitflow/",
   "repository": {
     "type": "git",
-    "url": "https://github.com/sosiskacorp/siz-vault.git"
+    "url": "https://github.com/sosiskacorp/kitflow.git"
   },
   "license": "MIT",
   "type": "module",

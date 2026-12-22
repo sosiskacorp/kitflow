@@ -1,10 +1,10 @@
-# СИЗ-Сейф (SIZ Vault)
+# KitFlow
 
-**Zero-Knowledge Local-First PWA** для учёта заявок на спецодежду и СИЗ с полным клиентским шифрованием (`AES-256-GCM`), локальным импортом PDF (включая сканы через оффлайн WASM OCR), DOCX и Excel (`.xlsx`), автоподбором поставщиков, контролем лимитов без договора, генерацией писем (`.eml` / `mailto:`) и Word-спецификаций (`.docx`) **без макросов VBA**.
+**Локальное PWA** для удобной обработки заявок: импорт PDF (включая сканы через оффлайн WASM OCR), DOCX и Excel (`.xlsx`), автоподбор поставщиков, контроль лимитов, генерация писем (`.eml` / `mailto:`) и Word-спецификаций (`.docx`) **без макросов VBA**.
 
-🔗 **Live App (GitHub Pages):** [https://sosiskacorp.github.io/siz-vault/](https://sosiskacorp.github.io/siz-vault/)
+🔗 **Live App (GitHub Pages):** [https://sosiskacorp.github.io/kitflow/](https://sosiskacorp.github.io/kitflow/)
 
-> Все данные обрабатываются и шифруются исключительно в вашем браузере — на сервер GitHub Pages ничего не отправляется.
+> Все данные обрабатываются и шифруются локально в вашем браузере (`AES-256-GCM`) — на сервер GitHub Pages ничего не отправляется.
 
 ## Возможности
 

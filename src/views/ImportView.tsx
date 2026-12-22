@@ -344,7 +344,7 @@ export function ImportView({
             <div className="card-title">
               <span>Проверка распознанных данных</span>
               <button className="btn btn-primary btn-sm" onClick={() => void saveParsedMemo()}>
-                <CheckCircle2 size={14} /> Сохранить в сейф
+                <CheckCircle2 size={14} /> Добавить в заявки
               </button>
             </div>
 
@@ -396,7 +396,7 @@ export function ImportView({
                 checked={attachScan}
                 onChange={(e) => setAttachScan(e.target.checked)}
               />
-              <span>Сохранить исходный файл в зашифрованное хранилище (AES-256-GCM)</span>
+              <span>Прикрепить исходный файл к заявке (хранится локально в зашифрованном виде)</span>
             </label>
 
             <div className="table-wrap">

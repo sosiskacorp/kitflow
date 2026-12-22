@@ -12,9 +12,9 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
       manifest: {
-        name: 'СИЗ-Сейф (SIZ Vault)',
-        short_name: 'СИЗ-Сейф',
-        description: 'Zero-Knowledge Local-First учёт заявок на спецодежду и СИЗ с шифрованием IndexedDB и локальным OCR PDF/DOCX',
+        name: 'KitFlow',
+        short_name: 'KitFlow',
+        description: 'Локальное приложение для удобной обработки заявок, импорта PDF/DOCX/Excel, писем поставщикам и спецификаций',
         theme_color: '#0F6CBD',
         background_color: '#F5F7FA',
         display: 'standalone',

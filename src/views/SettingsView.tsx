@@ -189,7 +189,7 @@ export function SettingsView({
                 }))
               }
             />
-            <span>Блокировать сейф при сворачивании вкладки</span>
+            <span>Блокировать вход при сворачивании вкладки</span>
           </label>
 
           {biometricAvailable && (
@@ -386,7 +386,7 @@ export function SettingsView({
       <div className="card" style={{ borderColor: 'var(--danger)' }}>
         <div className="card-title" style={{ color: 'var(--danger)' }}>
           <span className="row-inline">
-            <Trash2 size={16} /> Полное уничтожение сейфа (Crypto-Shredding)
+            <Trash2 size={16} /> Полная очистка локальных данных (Crypto-Shredding)
           </span>
         </div>
         <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
@@ -406,7 +406,7 @@ export function SettingsView({
             disabled={confirmDestroy !== 'УДАЛИТЬ'}
             onClick={() => void onDestroyVault()}
           >
-            Уничтожить сейф
+            Очистить все данные
           </button>
         </div>
       </div>

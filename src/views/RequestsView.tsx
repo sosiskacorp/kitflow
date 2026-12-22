@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { BookPlus, CheckSquare, FileText, Plus, Search, Trash2 } from 'lucide-react';
+import { BookPlus, CheckSquare, FileText, FileUp, Plus, Search, Trash2 } from 'lucide-react';
 import {
   formatRuDate,
   ITEM_STATUSES,
@@ -22,6 +22,7 @@ interface RequestsViewProps {
   ) => Promise<void>;
   onNotify: (msg: string) => void;
   onGetAttachment: (id: string) => Promise<Uint8Array | null>;
+  onNavigate?: (tab: string) => void;
 }
 
 export function RequestsView({
@@ -29,6 +30,7 @@ export function RequestsView({
   onUpdateDoc,
   onNotify,
   onGetAttachment,
+  onNavigate,
 }: RequestsViewProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('active_all');
@@ -301,6 +303,26 @@ export function RequestsView({
 
   return (
     <>
+      {doc.items.length === 0 && (
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <h3 className="card-title">Пока нет заявок</h3>
+          <p className="muted" style={{ margin: 0 }}>
+            Загрузите таблицу Excel (<code>.xlsx</code>) или первую служебную записку PDF / DOCX,
+            либо добавьте заявку вручную.
+          </p>
+          <div className="toolbar">
+            {onNavigate && (
+              <button className="btn btn-primary" onClick={() => onNavigate('import')}>
+                <FileUp size={15} /> Импортировать PDF / DOCX / Excel
+              </button>
+            )}
+            <button className="btn" onClick={() => setShowAdd(true)}>
+              <Plus size={15} /> Добавить заявку вручную
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="card">
         <div className="toolbar" style={{ justifyContent: 'space-between' }}>
           <div className="toolbar" style={{ flex: 1, minWidth: 260 }}>
@@ -633,7 +655,7 @@ export function RequestsView({
                   Отмена
                 </button>
                 <button type="submit" className="btn btn-primary">
-                  Сохранить в сейф
+                  Сохранить заявку
                 </button>
               </div>
             </form>

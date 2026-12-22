@@ -115,7 +115,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
   const persistDoc = useCallback(
     async (next: VaultDocument) => {
       const dek = dekRef.current;
-      if (!dek) throw new Error('Сейф заблокирован.');
+      if (!dek) throw new Error('Сессия заблокирована.');
       await storage.saveDocument(dek, next);
     },
     [storage],
@@ -157,7 +157,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
           'VAULT_CREATED',
           'vault',
           'root',
-          loadDemo ? 'Создан новый сейф с демо-данными' : 'Создан пустой зашифрованный сейф',
+          loadDemo ? 'Создано рабочее пространство с демо-данными' : 'Создано пустое рабочее пространство',
         );
         await storage.setHeader(header);
         await storage.saveDocument(dek, initial);
@@ -167,9 +167,9 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setDoc(initial);
         setPrivacyMode(initial.security.privacyModeDefault);
         setState('ready');
-        notify('Сейф создан и зашифрован (AES-256-GCM)');
+        notify('Рабочее пространство создано');
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Не удалось создать сейф.');
+        setError(err instanceof Error ? err.message : 'Не удалось создать рабочее пространство.');
       } finally {
         setBusy(false);
       }
@@ -191,9 +191,9 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setDoc(loaded);
         setPrivacyMode(loaded.security.privacyModeDefault);
         setState('ready');
-        notify('Сейф разблокирован');
+        notify('Вход выполнен');
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Ошибка разблокировки');
+        setError(err instanceof Error ? err.message : 'Ошибка входа');
       } finally {
         setBusy(false);
       }
@@ -210,7 +210,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       const ok = await verifyBiometricPasskey(biometricCredentialId);
       if (ok) {
         setError(
-          'Биометрия подтверждена! В целях Zero-Knowledge защиты (ключ DEK не хранится в открытом виде) введите мастер-пароль сейфа.',
+          'Биометрия подтверждена! Введите пароль для расшифровки локальных данных.',
         );
       }
     } catch (err) {
@@ -248,7 +248,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
           'VAULT_RESTORED',
           'vault',
           'root',
-          'Восстановлен сейф из зашифрованного контейнера .sizvault',
+          'Данные восстановлены из резервной копии',
         );
         const finalDoc = { ...restoredDoc, auditLog: nextLog };
         await storage.setHeader(header);
@@ -258,9 +258,9 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         lastActivityRef.current = Date.now();
         setDoc(finalDoc);
         setState('ready');
-        notify('Сейф успешно восстановлен из .sizvault');
+        notify('Резервная копия восстановлена');
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Не удалось восстановить контейнер.');
+        setError(err instanceof Error ? err.message : 'Не удалось восстановить резервную копию.');
       } finally {
         setBusy(false);
       }
@@ -271,7 +271,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
   const changePassphrase = useCallback(
     async (oldPass: string, newPass: string) => {
       const header = headerRef.current;
-      if (!header) throw new Error('Сейф не инициализирован.');
+      if (!header) throw new Error('Хранилище не инициализировано.');
       const nextHeader = await rewrapDek(header, oldPass, newPass);
       await storage.setHeader(nextHeader);
       headerRef.current = nextHeader;
@@ -281,10 +281,10 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
           action: 'PASSPHRASE_CHANGED',
           entityType: 'security',
           entityId: 'header',
-          summary: 'Изменён мастер-пароль сейфа (переобёрнут DEK)',
+          summary: 'Изменён пароль входа',
         },
       );
-      notify('Мастер-пароль обновлён');
+      notify('Пароль изменён');
     },
     [storage, updateDoc, notify],
   );
@@ -297,12 +297,12 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     await storage.destroyVault();
     setDoc(null);
     setState('create');
-    notify('Сейф и все зашифрованные данные уничтожены');
+    notify('Локальные данные очищены');
   }, [storage, notify]);
 
   const putEncryptedAttachment = useCallback(
     async (id: string, bytes: Uint8Array) => {
-      if (!dekRef.current) throw new Error('Сейф заблокирован');
+      if (!dekRef.current) throw new Error('Сессия заблокирована');
       await storage.putAttachment(dekRef.current, id, bytes);
     },
     [storage],
@@ -310,7 +310,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
 
   const getEncryptedAttachment = useCallback(
     async (id: string): Promise<Uint8Array | null> => {
-      if (!dekRef.current) throw new Error('Сейф заблокирован');
+      if (!dekRef.current) throw new Error('Сессия заблокирована');
       return storage.getAttachment(dekRef.current, id);
     },
     [storage],

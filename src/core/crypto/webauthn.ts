@@ -22,11 +22,11 @@ export async function registerBiometricPasskey(): Promise<string> {
   const cred = (await navigator.credentials.create({
     publicKey: {
       challenge,
-      rp: { name: 'СИЗ-Сейф (SIZ Vault)' },
+      rp: { name: 'KitFlow' },
       user: {
         id: userId,
-        name: 'local-owner@siz-vault.local',
-        displayName: 'Владелец сейфа СИЗ',
+        name: 'local-user@kitflow.local',
+        displayName: 'Пользователь KitFlow',
       },
       pubKeyCredParams: [
         { type: 'public-key', alg: -7 },

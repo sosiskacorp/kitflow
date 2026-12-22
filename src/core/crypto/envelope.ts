@@ -9,7 +9,7 @@ import { base64ToBytes, bytesToBase64 } from './encoding';
 
 /** OWASP 2023+ recommendation for PBKDF2-HMAC-SHA256 */
 export const DEFAULT_PBKDF2_ITERATIONS = 600_000;
-export const MIN_PASSPHRASE_LENGTH = 8;
+export const MIN_PASSPHRASE_LENGTH = 6;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -54,7 +54,7 @@ export async function createVaultHeader(
   iterations = DEFAULT_PBKDF2_ITERATIONS,
 ): Promise<{ header: VaultHeader; dek: CryptoKey }> {
   if (!passphrase || passphrase.length < MIN_PASSPHRASE_LENGTH) {
-    throw new Error(`Мастер-пароль должен содержать минимум ${MIN_PASSPHRASE_LENGTH} символов.`);
+    throw new Error(`Пароль должен содержать минимум ${MIN_PASSPHRASE_LENGTH} символов.`);
   }
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const rawDek = crypto.getRandomValues(new Uint8Array(32));
@@ -121,7 +121,7 @@ export async function unlockDek(header: VaultHeader, passphrase: string): Promis
     rawDek.fill(0);
     return dek;
   } catch {
-    throw new Error('Неверный мастер-пароль или повреждён заголовок сейфа.');
+    throw new Error('Неверный пароль или повреждены локальные данные.');
   }
 }
 
@@ -151,7 +151,7 @@ export async function rewrapDek(
     );
     rawDek = new Uint8Array(rawBuf);
   } catch {
-    throw new Error('Текущий мастер-пароль указан неверно.');
+    throw new Error('Текущий пароль указан неверно.');
   }
 
   try {

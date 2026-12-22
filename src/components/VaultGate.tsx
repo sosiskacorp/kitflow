@@ -44,7 +44,7 @@ export function VaultGate({
     setLocalError(null);
     if (showRestore && restoreJson) {
       if (!passphrase) {
-        setLocalError('Введите пароль от резервного контейнера .sizvault');
+        setLocalError('Введите пароль от резервной копии.');
         return;
       }
       await onRestoreVaultFile(restoreJson, passphrase);
@@ -52,7 +52,7 @@ export function VaultGate({
     }
     if (mode === 'create') {
       if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
-        setLocalError(`Минимальная длина мастер-пароля — ${MIN_PASSPHRASE_LENGTH} символов.`);
+        setLocalError(`Минимальная длина пароля — ${MIN_PASSPHRASE_LENGTH} символов.`);
         return;
       }
       if (passphrase !== confirm) {
@@ -62,7 +62,7 @@ export function VaultGate({
       await onCreate(passphrase, loadDemo);
     } else {
       if (!passphrase) {
-        setLocalError('Введите мастер-пароль.');
+        setLocalError('Введите пароль.');
         return;
       }
       await onUnlock(passphrase);
@@ -87,9 +87,9 @@ export function VaultGate({
         <div className="row-inline" style={{ gap: 12 }}>
           <img src="./favicon.svg" alt="" width={44} height={44} />
           <div>
-            <div style={{ fontSize: 19, fontWeight: 700, letterSpacing: '-0.02em' }}>СИЗ-Сейф</div>
+            <div style={{ fontSize: 19, fontWeight: 700, letterSpacing: '-0.02em' }}>KitFlow</div>
             <div className="muted" style={{ fontSize: 12 }}>
-              Zero-Knowledge учёт заявок · AES-256-GCM · Offline PWA
+              Локальное рабочее пространство для заявок
             </div>
           </div>
         </div>
@@ -97,25 +97,24 @@ export function VaultGate({
         <div className="alert alert-info" style={{ fontSize: 12.2 }}>
           <ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 2 }} />
           <div>
-            Все данные и PDF-сканы шифруются <strong>локально в вашем браузере</strong> (PBKDF2 600&nbsp;000
-            итер. + AES-256-GCM). Никаких серверов, облаков и отправки файлов в сеть.
+            Все данные и файлы хранятся и шифруются локально в браузере — без серверов и облаков.
           </div>
         </div>
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {showRestore && restoreJson && (
             <div className="alert alert-success" style={{ fontSize: 12.5 }}>
-              Выбран контейнер: <strong>{restoreFileName}</strong>
+              Выбран файл: <strong>{restoreFileName}</strong>
             </div>
           )}
 
           <div className="field">
             <label className="field-label" htmlFor="vault-pass">
               {showRestore
-                ? 'Пароль от контейнера .sizvault'
+                ? 'Пароль от резервной копии'
                 : mode === 'create'
-                  ? 'Придумайте мастер-пароль сейфа'
-                  : 'Мастер-пароль'}
+                  ? 'Придумайте пароль для входа'
+                  : 'Пароль'}
             </label>
             <input
               id="vault-pass"
@@ -125,7 +124,7 @@ export function VaultGate({
               autoComplete={mode === 'create' ? 'new-password' : 'current-password'}
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
-              placeholder={`Минимум ${MIN_PASSPHRASE_LENGTH} символов`}
+              placeholder={`От ${MIN_PASSPHRASE_LENGTH} символов`}
             />
           </div>
 
@@ -156,7 +155,7 @@ export function VaultGate({
                   autoComplete="new-password"
                   value={confirm}
                   onChange={(e) => setConfirm(e.target.value)}
-                  placeholder="Повторите мастер-пароль"
+                  placeholder="Повторите пароль"
                 />
               </div>
 
@@ -176,12 +175,12 @@ export function VaultGate({
           <button type="submit" className="btn btn-primary" disabled={busy} style={{ padding: '10px 14px' }}>
             <Lock size={15} />
             {busy
-              ? 'Шифрование / расшифровка...'
+              ? 'Открытие...'
               : showRestore
-                ? 'Восстановить из .sizvault'
+                ? 'Восстановить копию'
                 : mode === 'create'
-                  ? 'Создать зашифрованный сейф'
-                  : 'Разблокировать сейф'}
+                  ? 'Начать работу'
+                  : 'Войти'}
           </button>
         </form>
 
@@ -208,7 +207,7 @@ export function VaultGate({
         >
           <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
             <Upload size={14} />
-            Восстановить .sizvault
+            Восстановить из файла
             <input
               type="file"
               accept=".sizvault,.json"

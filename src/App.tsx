@@ -37,19 +37,19 @@ type TabId =
   | 'settings';
 
 const NAV_ITEMS: { id: TabId; label: string; short: string; icon: React.ComponentType<{ size?: number }> }[] = [
-  { id: 'dashboard', label: 'Обзор', short: 'Обзор', icon: LayoutDashboard },
   { id: 'requests', label: 'Заявки', short: 'Заявки', icon: ClipboardList },
   { id: 'import', label: 'Импорт PDF / Excel', short: 'Импорт', icon: FileUp },
   { id: 'letters', label: 'Заказ и письма', short: 'Письма', icon: Mail },
   { id: 'limits', label: 'Лимит и спец.', short: 'Лимит', icon: Calculator },
   { id: 'catalog', label: 'Справочник', short: 'Справ.', icon: BookOpen },
   { id: 'journal', label: 'Журнал', short: 'Журнал', icon: History },
-  { id: 'settings', label: 'Настройки и ИБ', short: 'ИБ', icon: Settings },
+  { id: 'dashboard', label: 'Обзор', short: 'Обзор', icon: LayoutDashboard },
+  { id: 'settings', label: 'Настройки', short: 'Настр.', icon: Settings },
 ];
 
 export function App() {
   const vault = useVaultStore();
-  const [tab, setTab] = useState<TabId>('dashboard');
+  const [tab, setTab] = useState<TabId>('requests');
   const [dark, setDark] = useState(
     () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches,
   );
@@ -60,7 +60,7 @@ export function App() {
 
   useEffect(() => {
     if (vault.state !== 'ready') {
-      setTab('dashboard');
+      setTab('requests');
     }
   }, [vault.state]);
 
@@ -88,7 +88,7 @@ export function App() {
   if (vault.state === 'loading') {
     return (
       <div className="gate-backdrop">
-        <div className="muted">Открытие локального сейфа...</div>
+        <div className="muted">Загрузка рабочего пространства...</div>
       </div>
     );
   }
@@ -120,8 +120,8 @@ export function App() {
         <div className="brand">
           <img src="./favicon.svg" alt="" width={32} height={32} />
           <div>
-            <div className="brand-title">СИЗ-Сейф</div>
-            <div className="brand-sub">AES-256-GCM · Offline</div>
+            <div className="brand-title">KitFlow</div>
+            <div className="brand-sub">Локальные заявки</div>
           </div>
         </div>
 
@@ -167,7 +167,7 @@ export function App() {
             style={{ color: 'var(--danger)' }}
           >
             <Lock size={16} />
-            <span>Заблокировать сейф</span>
+            <span>Выйти</span>
           </button>
         </div>
       </aside>
@@ -176,8 +176,17 @@ export function App() {
         <header className="topbar">
           <div className="topbar-title">{currentMeta.label}</div>
           <div className="topbar-actions">
-            <span className="badge badge-success" title="Шифрование At Rest активно">
-              <Lock size={11} /> Зашифровано локально
+            {tab !== 'import' && (
+              <button
+                className="btn btn-primary btn-sm"
+                onClick={() => setTab('import')}
+                title="Alt+I"
+              >
+                <FileUp size={14} /> Импорт
+              </button>
+            )}
+            <span className="badge badge-success" title="Данные зашифрованы локально">
+              <Lock size={11} />
             </span>
             <button
               className="btn btn-sm"
@@ -186,7 +195,7 @@ export function App() {
             >
               {vault.privacyMode ? <EyeOff size={14} /> : <Eye size={14} />}
             </button>
-            <button className="btn btn-sm" onClick={vault.lockVault} title="Заблокировать (Alt+L)">
+            <button className="btn btn-sm" onClick={vault.lockVault} title="Выйти (Alt+L)">
               <Lock size={14} /> Выйти
             </button>
           </div>
@@ -202,6 +211,7 @@ export function App() {
               onUpdateDoc={vault.updateDoc}
               onNotify={vault.notify}
               onGetAttachment={vault.getEncryptedAttachment}
+              onNavigate={(t) => setTab(t as TabId)}
             />
           )}
           {tab === 'import' && (
@@ -237,7 +247,7 @@ export function App() {
       </div>
 
       <nav className="mobile-tabbar" aria-label="Мобильная навигация">
-        {(['dashboard', 'requests', 'import', 'letters', 'settings'] as TabId[]).map((id) => {
+        {(['requests', 'import', 'letters', 'dashboard', 'settings'] as TabId[]).map((id) => {
           const item = NAV_ITEMS.find((n) => n.id === id)!;
           const Icon = item.icon;
           return (

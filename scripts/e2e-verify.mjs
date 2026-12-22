@@ -60,9 +60,9 @@ async function run() {
     await page.locator('#vault-pass').fill('E2E_Strong!2026');
     await page.locator('#vault-pass-confirm').fill('E2E_Strong!2026');
     await page.getByLabel(/нейтральные демо-данные/).check();
-    await page.getByRole('button', { name: /Создать зашифрованный сейф/ }).click();
+    await page.getByRole('button', { name: 'Начать работу' }).click();
 
-    await page.getByText('К заказу сейчас').waitFor({ state: 'visible', timeout: 25000 });
+    await page.locator('table').first().waitFor({ state: 'visible', timeout: 25000 });
 
     // 2. Verify zero plaintext business data in localStorage & IndexedDB
     const leakCheck = await page.evaluate(async () => {
@@ -107,24 +107,24 @@ async function run() {
     assert.ok(await page.getByRole('button', { name: 'Скачать .docx' }).isVisible());
 
     // 6. Verify Audit Chain Integrity in Settings
-    await page.getByRole('button', { name: 'Настройки и ИБ' }).click();
+    await page.getByRole('button', { name: 'Настройки' }).click();
     await page.getByRole('button', { name: 'Проверить целостность' }).click();
     await page.getByText(/Цепочка валидна/).waitFor({ state: 'visible', timeout: 5000 });
 
-    // 7. Lock vault with Alt+L & verify unlock screen returns
+    // 7. Lock session with Alt+L & verify login screen returns
     await page.keyboard.press('Alt+l');
-    await page.getByRole('button', { name: 'Разблокировать сейф' }).waitFor({ state: 'visible', timeout: 5000 });
+    await page.getByRole('button', { name: 'Войти', exact: true }).waitFor({ state: 'visible', timeout: 5000 });
 
     // 8. Unlock again with passphrase
     await page.locator('#vault-pass').fill('E2E_Strong!2026');
-    await page.getByRole('button', { name: 'Разблокировать сейф' }).click();
-    await page.getByText('К заказу сейчас').waitFor({ state: 'visible', timeout: 25000 });
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
+    await page.locator('table').first().waitFor({ state: 'visible', timeout: 25000 });
 
     // 9. Mobile viewport sanity check
     const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const mPage = await mobileCtx.newPage();
     await mPage.goto(URL, { waitUntil: 'networkidle' });
-    await mPage.getByRole('button', { name: /Создать зашифрованный сейф/ }).waitFor({ state: 'visible' });
+    await mPage.getByRole('button', { name: 'Начать работу' }).waitFor({ state: 'visible' });
 
     assert.equal(externalRequests.length, 0, `Forbidden external requests: ${externalRequests.join(', ')}`);
     assert.equal(errors.length, 0, `Runtime errors: ${errors.join(' | ')}`);
