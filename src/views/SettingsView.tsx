@@ -103,7 +103,7 @@ export function SettingsView({
             </span>
           </div>
           <div className="field">
-            <label className="field-label">Зашифрованный контейнер .sizvault (рекомендуется для ИБ)</label>
+            <label className="field-label">Зашифрованная резервная копия (.sizvault)</label>
             <div className="row-inline">
               <input
                 className="input"
