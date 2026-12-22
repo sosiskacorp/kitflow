@@ -13,6 +13,10 @@ import {
   verifyBiometricPasskey,
 } from '../core/crypto/webauthn';
 import { createDemoVault, createEmptyVault } from '../core/domain/factory';
+import {
+  computeProductCardId,
+  normalizeProductName,
+} from '../core/domain/productCards';
 import type { ProductCard, VaultDocument, VaultHeader } from '../core/domain/schema';
 import {
   cloudDeleteCard,
@@ -475,12 +479,19 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
           if (localDoc) {
             const rawEnv = await storage.getRawEnvelope();
             if (rawEnv) {
-              await cloudPushEncryptedVault(cfg, user.uid, {
-                v: 1,
-                updatedAt: new Date().toISOString(),
-                header: finalHeader,
-                envelope: rawEnv,
-              });
+              try {
+                await cloudPushEncryptedVault(cfg, user.uid, {
+                  v: 1,
+                  updatedAt: new Date().toISOString(),
+                  header: finalHeader,
+                  envelope: rawEnv,
+                });
+              } catch (pushErr) {
+                const pMsg = pushErr instanceof Error ? pushErr.message : 'Ошибка отправки в облако';
+                setSyncError(pMsg);
+                setSyncStatus('error');
+                notify(pMsg);
+              }
             }
           }
         } else {
@@ -514,12 +525,19 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
           await storage.saveDocument(finalDek, finalDoc);
           const rawEnv = await storage.getRawEnvelope();
           if (rawEnv) {
-            await cloudPushEncryptedVault(cfg, user.uid, {
-              v: 1,
-              updatedAt: new Date().toISOString(),
-              header: finalHeader,
-              envelope: rawEnv,
-            });
+            try {
+              await cloudPushEncryptedVault(cfg, user.uid, {
+                v: 1,
+                updatedAt: new Date().toISOString(),
+                header: finalHeader,
+                envelope: rawEnv,
+              });
+            } catch (pushErr) {
+              const pMsg = pushErr instanceof Error ? pushErr.message : 'Ошибка первичной выгрузки в облако';
+              setSyncError(pMsg);
+              setSyncStatus('error');
+              notify(pMsg);
+            }
           }
         }
 
@@ -553,9 +571,9 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setCards(mergedCards);
         setPrivacyMode(finalDoc.security.privacyModeDefault);
         setLastSyncedAt(new Date().toISOString());
-        setSyncStatus('synced');
+        setSyncStatus((prev) => (prev === 'error' ? 'error' : 'synced'));
         setState('ready');
-        notify('Вход выполнен, данные синхронизированы');
+        notify('Вход выполнен');
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Ошибка облачного входа.';
         setError(msg);
@@ -643,6 +661,52 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     [storage, notify],
   );
 
+  const importProductCards = useCallback(
+    async (incoming: Partial<ProductCard>[]) => {
+      const dek = dekRef.current;
+      if (!dek) throw new Error('Сессия заблокирована');
+      const now = new Date().toISOString();
+      const cfg = cloudConfigRef.current;
+      const user = cloudUserRef.current;
+      const nextMap: Record<string, ProductCard> = {};
+      let count = 0;
+
+      for (const raw of incoming) {
+        const nameSource = raw.normalizedName || raw.displayName;
+        if (!nameSource || !String(nameSource).trim()) continue;
+        const normalizedName = normalizeProductName(String(nameSource));
+        if (!normalizedName) continue;
+        const id = await computeProductCardId(normalizedName);
+        const card: ProductCard = {
+          id,
+          normalizedName,
+          displayName: String(raw.displayName || nameSource).trim(),
+          article: raw.article ? String(raw.article).trim() : undefined,
+          description: raw.description ? String(raw.description).trim() : undefined,
+          specs: raw.specs ? String(raw.specs).trim() : undefined,
+          sourceUrl: raw.sourceUrl ? String(raw.sourceUrl).trim() : undefined,
+          imageDataUrl: raw.imageDataUrl ? String(raw.imageDataUrl).trim() : undefined,
+          updatedAt: now,
+        };
+        const env = await storage.saveCard(dek, card);
+        nextMap[id] = card;
+        count += 1;
+        if (cfg && user) {
+          void cloudPushCard(cfg, user.uid, id, now, env).catch(() => {
+            // Keep locally if cloud push fails for a single card
+          });
+        }
+      }
+
+      if (count > 0) {
+        setCards((prev) => ({ ...prev, ...nextMap }));
+      }
+      notify(`Загружено карточек товаров: ${count}`);
+      return count;
+    },
+    [storage, notify],
+  );
+
   const deleteProductCard = useCallback(
     async (cardId: string) => {
       await storage.deleteCard(cardId);
@@ -695,6 +759,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     putEncryptedAttachment,
     getEncryptedAttachment,
     saveProductCard,
+    importProductCards,
     deleteProductCard,
   };
 }

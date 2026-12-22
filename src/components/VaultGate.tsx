@@ -104,7 +104,10 @@ export function VaultGate({
         <div className="row-inline" style={{ gap: 12 }}>
           <img src="./favicon.svg" alt="" width={44} height={44} />
           <div>
-            <div style={{ fontSize: 19, fontWeight: 700, letterSpacing: '-0.02em' }}>KitFlow</div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+              <span style={{ fontSize: 19, fontWeight: 700, letterSpacing: '-0.02em' }}>KitFlow</span>
+              <span className="muted" style={{ fontSize: 11 }}>v1.3.1</span>
+            </div>
             <div className="muted" style={{ fontSize: 12 }}>
               Локальное рабочее пространство для заявок
             </div>

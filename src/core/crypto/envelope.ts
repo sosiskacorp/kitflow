@@ -225,7 +225,7 @@ export async function encryptJson(
   aad: string,
 ): Promise<EncryptedEnvelope> {
   const raw = encoder.encode(JSON.stringify(value));
-  const compressed = gzipSync(raw, { level: 6 });
+  const compressed = gzipSync(raw, { level: 9 });
   return encryptBytes(dek, compressed, aad);
 }
 

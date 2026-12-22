@@ -10,6 +10,7 @@ import {
   Layers,
   List,
   Mail,
+  Package,
   Plus,
   Search,
   Trash2,
@@ -639,9 +640,11 @@ export function RequestsView({
                             title="Открыть карточку товара (фото, описание, № HD)"
                             onClick={() => setDrawerItem(it)}
                           >
-                            {card?.imageDataUrl && (
+                            {card?.imageDataUrl ? (
                               <img src={card.imageDataUrl} alt="" className="thumb-mini" />
-                            )}
+                            ) : card ? (
+                              <Package size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                            ) : null}
                             <span>{it.name}</span>
                           </button>
                           <div className="item-meta">

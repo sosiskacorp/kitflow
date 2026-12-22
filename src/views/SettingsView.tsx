@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { verifyAuditChain, type AuditVerificationResult } from '../core/crypto/audit';
 import { encryptVaultFile } from '../core/crypto/envelope';
-import { todayIsoDate, type VaultDocument } from '../core/domain/schema';
+import { todayIsoDate, type ProductCard, type VaultDocument } from '../core/domain/schema';
 import { exportVaultToXlsx } from '../core/exporters/xlsxExporter';
 import type { CloudUser } from '../core/sync/firebaseSync';
 import type { SyncStatus } from '../hooks/useVaultStore';
@@ -28,6 +28,7 @@ interface SettingsViewProps {
   lastSyncedAt: string | null;
   syncError: string | null;
   onSyncNow: () => Promise<void>;
+  onImportCards: (incoming: Partial<ProductCard>[]) => Promise<number>;
   onUpdateDoc: (
     updater: (prev: VaultDocument) => VaultDocument,
     audit?: { action: string; entityType: string; entityId: string; summary: string },
@@ -48,6 +49,7 @@ export function SettingsView({
   lastSyncedAt,
   syncError,
   onSyncNow,
+  onImportCards,
   onUpdateDoc,
   onEnableBiometric,
   onDisableBiometric,
@@ -171,9 +173,36 @@ export function SettingsView({
                 (с защитой от Formula Injection). Передавайте его только по защищённым каналам.
               </span>
             </div>
-            <button className="btn" onClick={() => void handleExportXlsx()}>
-              <FileSpreadsheet size={15} /> Экспорт в Excel (.xlsx)
-            </button>
+            <div className="toolbar">
+              <button className="btn" onClick={() => void handleExportXlsx()}>
+                <FileSpreadsheet size={15} /> Экспорт в Excel (.xlsx)
+              </button>
+              <label className="btn" style={{ cursor: 'pointer' }}>
+                <Download size={15} style={{ transform: 'rotate(180deg)' }} /> Импорт карточек (.json)
+                <input
+                  type="file"
+                  accept=".json"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!f) return;
+                    void f.text().then(async (txt) => {
+                      try {
+                        const parsed = JSON.parse(txt) as unknown;
+                        if (!Array.isArray(parsed)) {
+                          onNotify('Ожидается JSON-массив карточек товаров.');
+                          return;
+                        }
+                        await onImportCards(parsed as Partial<ProductCard>[]);
+                      } catch {
+                        onNotify('Не удалось прочитать JSON-файл карточек.');
+                      }
+                    });
+                  }}
+                />
+              </label>
+            </div>
           </div>
         </div>
 

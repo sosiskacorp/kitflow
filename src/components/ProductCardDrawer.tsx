@@ -6,6 +6,7 @@ import {
   ImagePlus,
   Package,
   Save,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -251,8 +252,17 @@ export function ProductCardDrawer({
 
           <div className="toolbar">
             <button type="button" className="btn btn-sm" onClick={() => void handlePasteFromBookmarklet()}>
-              <ClipboardPaste size={14} /> Вставить данные со страницы поставщика
+              <ClipboardPaste size={14} /> Вставить данные с сайта
             </button>
+            <a
+              className="btn btn-sm"
+              href={`https://yandex.ru/search/?text=${encodeURIComponent(`${item.name} характеристики артикул`)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ textDecoration: 'none' }}
+            >
+              <Search size={14} /> Найти в интернете
+            </a>
             {sourceUrl && /^https?:\/\//i.test(sourceUrl) && (
               <a
                 className="btn btn-sm"

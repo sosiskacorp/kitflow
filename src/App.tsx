@@ -174,7 +174,7 @@ export function App() {
             <span>Выйти</span>
           </button>
           <div className="muted" style={{ fontSize: 10.5, padding: '2px 12px 0' }}>
-            KitFlow v1.3.0
+            KitFlow v1.3.1
           </div>
         </div>
       </aside>
@@ -274,6 +274,7 @@ export function App() {
               lastSyncedAt={vault.lastSyncedAt}
               syncError={vault.syncError}
               onSyncNow={vault.syncNow}
+              onImportCards={vault.importProductCards}
               onUpdateDoc={vault.updateDoc}
               onEnableBiometric={vault.enableBiometric}
               onDisableBiometric={vault.disableBiometric}
