@@ -1,5 +1,5 @@
 import { isLikelyUpdText, matchUpdItemToVault, type ParsedUpdItem, type UpdMatchCandidate } from './updParser';
-import type { VaultDocument } from '../domain/schema';
+import { roundMoney, type VaultDocument } from '../domain/schema';
 
 export interface ParsedInvoiceItem {
   lineNo?: number;
@@ -39,7 +39,7 @@ const RU_MONTHS: Record<string, string> = {
 
 function parseRuNumber(raw?: string): number | undefined {
   if (!raw) return undefined;
-  const cleaned = raw.replace(/\s+/g, '').replace(/,/g, '.');
+  const cleaned = raw.replace(/[\s\u00a0\u202f]+/g, '').replace(/,/g, '.');
   const num = Number(cleaned);
   return Number.isFinite(num) ? num : undefined;
 }
@@ -110,7 +110,7 @@ function extractSizeFromName(rawName: string): { cleanName: string; size?: strin
 
 /**
  * Detects whether OCR/PDF text likely belongs to a Russian payment invoice (Счёт на оплату).
- * Returns false if the document looks like a УПД to avoid misclassification.
+ * Returns false if the document looks like a УПД / ТОРГ-12 to avoid misclassification.
  */
 export function isLikelyInvoiceText(text: string): boolean {
   if (isLikelyUpdText(text)) return false;
@@ -122,7 +122,7 @@ export function isLikelyInvoiceText(text: string): boolean {
   if (/образец\s+заполнения\s+плат[её]жного\s+поручения/.test(lower)) score += 2;
   if (/поставщик\s*:|получатель\s*:/.test(lower)) score += 1;
   if (/бик|р\/сч|к\/сч|сч\.\s*№/.test(lower)) score += 1;
-  if (/в\s+том\s+числе\s+ндс|без\s+налога\s*\(ндс\)|ндс\s*\d+%/.test(lower)) score += 1;
+  if (/в\s+том\s+числе\s+ндс|без\s+налога\s*\(ндс\)|без\s+ндс|ндс\s*\d+%/.test(lower)) score += 1;
   return score >= 3;
 }
 
@@ -170,14 +170,14 @@ export function extractInvoiceHeader(text: string): Omit<ParsedInvoiceResult, 'i
   const totalPatterns = [
     /(?:Всего|Итого)\s+к\s+оплате\s*:?\s*([\d\s]{1,12}[.,]\d{2})/i,
     /Всего\s+наименований\s+\d+\s*,?\s*на\s+сумму\s+([\d\s]{1,12}[.,]\d{2})/i,
-    /^Итого\s*:?\s*([\d\s]{1,12}[.,]\d{2})\s*$/im,
+    /^Итого(?:\s+без\s+НДС)?\s*:?\s*([\d\s]{1,12}[.,]\d{2})\s*$/im,
   ];
   for (const pat of totalPatterns) {
     const m = pat.exec(clean);
     if (m) {
       const val = parseRuNumber(m[1]);
       if (val !== undefined && val > 0) {
-        totalSum = val;
+        totalSum = roundMoney(val);
         break;
       }
     }
@@ -186,7 +186,8 @@ export function extractInvoiceHeader(text: string): Omit<ParsedInvoiceResult, 'i
   let vatSum: number | undefined;
   const vatMatch = /(?:В\s+том\s+числе\s+НДС|Сумма\s+НДС)(?:\s*\d+%)?\s*:?\s*([\d\s]{1,12}[.,]\d{2})/i.exec(clean);
   if (vatMatch) {
-    vatSum = parseRuNumber(vatMatch[1]);
+    const val = parseRuNumber(vatMatch[1]);
+    if (val !== undefined) vatSum = roundMoney(val);
   }
 
   return {
@@ -198,10 +199,28 @@ export function extractInvoiceHeader(text: string): Omit<ParsedInvoiceResult, 'i
   };
 }
 
+function extractMoneyList(tail: string): number[] {
+  const out: number[] = [];
+  // Remove VAT rate percentages ("20%", "22%", "10%") so they don't look like amounts
+  const cleaned = tail
+    .replace(/\b(?:без\s+(?:налога\s*)?\(?ндс\)?|в\s+том\s+числе\s+ндс|ндс)\b/gi, ' ')
+    .replace(/\b\d{1,2}(?:[.,]00)?\s*%/g, ' ');
+  for (const m of cleaned.matchAll(/(?<!\d)(\d{1,3}(?:[\s\u00a0]\d{3})*[.,]\d{2}|\d{1,6}[.,]\d{2})(?!\d)/g)) {
+    const v = parseRuNumber(m[1]);
+    if (v !== undefined && v > 0 && v < 100_000_000) {
+      out.push(roundMoney(v));
+    }
+  }
+  return out;
+}
+
 /**
- * Parses standard Russian 1C / supplier invoice table rows:
- * `№ [Артикул] Наименование Кол-во Ед. Цена Сумма`
- * Tolerates OCR table border noise (`[`, `]`, `|`) and wrapped continuation lines for sizes.
+ * Parses Russian invoice table rows across ALL common layouts:
+ * 1) Standard 1C (`Кол-во | Ед. | Цена | Сумма`)
+ * 2) Swapped (`Ед. | Кол-во | Цена | Сумма`)
+ * 3) Extended VAT / discount (`Кол-во | Ед. | Цена без НДС | [Скидка] | Сумма без НДС | [20%/22%/Без НДС] | [Сумма НДС] | Всего с НДС`)
+ * 4) «Без НДС» (ИП / УСН) invoices
+ * 5) Wrapped continuation lines for size/description & OCR borders (`[`, `]`, `|`)
  */
 export function parseInvoiceItemsFromText(text: string): ParsedInvoiceItem[] {
   const lines = text
@@ -213,10 +232,11 @@ export function parseInvoiceItemsFromText(text: string): ParsedInvoiceItem[] {
   const items: ParsedInvoiceItem[] = [];
   const skipRe =
     /^(?:итого|всего\s+к\s+оплате|всего\s+наименований|в\s+том\s+числе\s+ндс|без\s+налога|оплата\s+данного\s+сч[её]та|внимание|руководитель|бухгалтер)/i;
-  const tailRe =
-    /\s+(\d+(?:[\s\u00a0]\d{3})*(?:[.,]\d{1,3})?)\s+(пар\.?|пара|шт\.?|уп\.?|упак\.?|компл\.?|комп\.?|наб\.?|мл|кг|л)\s+([\d\s]{1,12}[.,]\d{2})\s+([\d\s]{1,14}[.,]\d{2})\s*$/i;
-  const altTailRe =
-    /\s+(пар\.?|пара|шт\.?|уп\.?|упак\.?|компл\.?|комп\.?|наб\.?|мл|кг|л)\s+(\d+(?:[\s\u00a0]\d{3})*(?:[.,]\d{1,3})?)\s+([\d\s]{1,12}[.,]\d{2})\s+([\d\s]{1,14}[.,]\d{2})\s*$/i;
+
+  const qtyUnitStartRe =
+    /\s+(\d+(?:[\s\u00a0]\d{3})*(?:[.,]\d{1,3})?)\s+(пар\.?|пара|шт\.?|уп\.?|упак\.?|компл\.?|комп\.?|наб\.?|мл|кг|л)\s+(.+)$/i;
+  const unitQtyStartRe =
+    /\s+(пар\.?|пара|шт\.?|уп\.?|упак\.?|компл\.?|комп\.?|наб\.?|мл|кг|л)\s+(\d+(?:[\s\u00a0]\d{3})*(?:[.,]\d{1,3})?)\s+(.+)$/i;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -226,36 +246,39 @@ export function parseInvoiceItemsFromText(text: string): ParsedInvoiceItem[] {
     let before = '';
     let qty: number | undefined;
     let unit = 'шт.';
-    let unitPrice: number | undefined;
-    let totalAmount: number | undefined;
+    let tail = '';
 
-    const m1 = tailRe.exec(line);
+    const m1 = qtyUnitStartRe.exec(line);
+    const m2 = !m1 ? unitQtyStartRe.exec(line) : null;
+
     if (m1) {
       before = line.slice(0, m1.index).trim();
       qty = parseRuNumber(m1[1]);
       unit = normalizeUnit(m1[2]);
-      unitPrice = parseRuNumber(m1[3]);
-      totalAmount = parseRuNumber(m1[4]);
-    } else {
-      const m2 = altTailRe.exec(line);
-      if (!m2) {
-        // Attach short continuation line containing size to the previous item
-        if (items.length > 0 && !items[items.length - 1].size && line.length <= 45) {
-          const contSize = extractSizeFromName(line).size;
-          if (contSize) {
-            items[items.length - 1].size = contSize;
-          }
-        }
-        continue;
-      }
+      tail = m1[3];
+    } else if (m2) {
       before = line.slice(0, m2.index).trim();
       unit = normalizeUnit(m2[1]);
       qty = parseRuNumber(m2[2]);
-      unitPrice = parseRuNumber(m2[3]);
-      totalAmount = parseRuNumber(m2[4]);
+      tail = m2[3];
     }
 
-    if (!qty || qty <= 0) continue;
+    const monies = tail ? extractMoneyList(tail) : [];
+    if (!qty || qty <= 0 || monies.length < 2) {
+      // Attach short continuation line containing size to previous item
+      if (items.length > 0 && !items[items.length - 1].size && line.length <= 45) {
+        const contSize = extractSizeFromName(line).size;
+        if (contSize) {
+          items[items.length - 1].size = contSize;
+        }
+      }
+      continue;
+    }
+
+    // Rightmost monetary value is ALWAYS the line total (with VAT if VAT columns exist, else net sum)
+    const totalAmount = roundMoney(monies[monies.length - 1]);
+    // Compute exact kopeck unit price consistent with totalAmount / qty
+    const unitPrice = qty > 0 ? roundMoney(totalAmount / qty) : roundMoney(monies[0]);
 
     let lineNo: number | undefined;
     const noMatch = /^(\d{1,3})[.)]?\s+(.+)$/.exec(before);
@@ -286,16 +309,23 @@ export function parseInvoiceItemsFromText(text: string): ParsedInvoiceItem[] {
       unit,
       qty,
       unitPrice,
-      totalAmount:
-        totalAmount !== undefined
-          ? totalAmount
-          : unitPrice !== undefined
-            ? Math.round(unitPrice * qty * 100) / 100
-            : undefined,
+      totalAmount,
     });
   }
 
   return items;
+}
+
+/** Parses multi-page invoices independently per page and merges rows with sequential lineNo. */
+export function parseInvoiceItemsFromPages(pageTexts: string[]): ParsedInvoiceItem[] {
+  const merged: ParsedInvoiceItem[] = [];
+  for (const pt of pageTexts) {
+    const pageRows = parseInvoiceItemsFromText(pt);
+    for (const r of pageRows) {
+      merged.push({ ...r, lineNo: merged.length + 1 });
+    }
+  }
+  return merged;
 }
 
 /** Reuses the fuzzy УПД matcher to link invoice rows to open vault requests, with optional invoice number boost. */

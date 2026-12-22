@@ -4,7 +4,9 @@ import {
   extractMemoHeader,
   normalizeLatinLookalikes,
   parseMatrixOrNamedRows,
+  parseMemoItemsFromPages,
   parseRowsTemplateTable1,
+  type ParsedMemoItem,
   type ParsedMemoResult,
 } from './memoHeuristics';
 
@@ -69,12 +71,38 @@ export async function parseDocxMemo(bytes: Uint8Array, fileName: string): Promis
   const { text, tables } = extractTablesFromWordXml(strFromU8(docXml));
   const header = extractMemoHeader(text);
 
-  let items = tables.flatMap((t) => parseRowsTemplateTable1(t, 98));
+  let items: ParsedMemoItem[] = [];
+  const anomalies = [...header.anomalies];
+
+  // If multiple tables exist and one is a consolidated/summary matrix, prefer ONLY that table (no double-counting!)
+  const summaryTables = tables.filter((t) =>
+    /размеры\s+специальной|сводн|итогов|всего/i.test(
+      t
+        .slice(0, 4)
+        .map((r) => r.join(' '))
+        .join(' '),
+    ),
+  );
+  if (tables.length > 1 && summaryTables.length > 0) {
+    items = summaryTables.flatMap((t) => parseMatrixOrNamedRows(t, 94));
+    if (items.length > 0) {
+      anomalies.push('Обнаружена сводная таблица — позиции взяты из неё, чтобы не задвоить количество.');
+    }
+  }
+
+  if (items.length === 0) {
+    items = tables.flatMap((t) => parseRowsTemplateTable1(t, 98));
+  }
   if (items.length === 0) {
     items = tables.flatMap((t) => parseMatrixOrNamedRows(t, 92));
   }
+  if (items.length === 0) {
+    // Fallback for Page 1 inline prose / bulleted DOCX memos without tables
+    const proseRes = parseMemoItemsFromPages([text], 90);
+    items = proseRes.items;
+    if (proseRes.formatNote) anomalies.push(proseRes.formatNote);
+  }
 
-  const anomalies = [...header.anomalies];
   if (items.length === 0) {
     anomalies.push('Табличные строки не распознаны — добавьте позиции вручную на панели справа.');
   }

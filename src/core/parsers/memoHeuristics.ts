@@ -266,32 +266,275 @@ export function parseMatrixOrNamedRows(rows: string[][], confidence = 90): Parse
   return items;
 }
 
+const SUMMARY_MARKER_RE =
+  /сводн(?:ая|ый|ое|ую)\s+(?:таблиц|перечен|ведомост|потребност|заявк)|итогов(?:ая|ый)\s+(?:таблиц|перечен|потребност)|итого\s+к\s+закупке|размеры\s+специальной/i;
+
+const PROSE_SKIP_RE =
+  /^(?:автор|дата|служебная|начальнику|директору|согласовано|утверждаю|таблица|итого\b|всего\b|приложение|тел\.|вх\.?\s*№|сз\s*№|уважаем|с\s+уважением|исполнитель|подпись)/i;
+
+const PROSE_PREFIX_RE =
+  /^(?:прошу\s+(?:приобрести|закупить|выделить|заказать|согласовать\s+закупку)|необходимо\s+(?:приобрести|закупить)|требуется\s+(?:приобрести|закупить)|потребность)\s*[:—-]?\s*/i;
+
+const UNIT_PATTERN = '(шт\\.?|пар[ыа]?|компл\\.?|уп\\.?|упак\\.?|мл|наб\\.?|комп\\.?)';
+
+function cleanBorderNoise(raw: string): string {
+  return normalizeLatinLookalikes(raw.replace(/[\[\]|•▪●–—]+/g, (m) => (m === '–' || m === '—' ? ' — ' : ' ')));
+}
+
+function parseSingleFreeformClause(clause: string, baseConfidence: number): ParsedMemoItem | null {
+  let line = clause
+    .replace(/^[-*•▪●]+\s*/, '')
+    .replace(/^\d{1,3}[.)]\s*/, '')
+    .replace(PROSE_PREFIX_RE, '')
+    .replace(/[:;,.]+$/, '')
+    .trim();
+
+  if (line.length < 5 || PROSE_SKIP_RE.test(line)) return null;
+
+  // Pattern 1: "... в количестве 20 пар"
+  const qtyKwMatch = new RegExp(
+    `^(.+?)\\s+(?:в\\s+количестве|кол-во\\.?|количество)\\s*[:—-]?\\s*(\\d+(?:[.,]\\d+)?)\\s*${UNIT_PATTERN}?\\.?$`,
+    'i',
+  ).exec(line);
+  if (qtyKwMatch) {
+    let namePart = qtyKwMatch[1].replace(/[—–\-,\s]+$/, '').trim();
+    let size: string | undefined;
+    const sizeExtract = /\(?\s*(?:р\.?|разм\.?|размер)\s*([^)]+?)\s*\)?$/i.exec(namePart);
+    if (sizeExtract) {
+      size = sizeExtract[1].replace(/\s+/g, '');
+      namePart = namePart.slice(0, sizeExtract.index).replace(/[,\s]+$/, '').trim();
+    }
+    if (namePart.length >= 3 && !/^\d+$/.test(namePart)) {
+      return {
+        name: namePart,
+        size,
+        qty: Number(qtyKwMatch[2].replace(',', '.')),
+        unit: normalizeUnit(qtyKwMatch[3] || 'шт.'),
+        confidence: baseConfidence,
+      };
+    }
+  }
+
+  // Pattern 2: "Наименование (р. 48-50/170-176) — 17 шт." or "Наименование, р. 9, 20 пар"
+  const dashOrCommaMatch = new RegExp(
+    `^(.+?)(?:\\s+[—–-]\\s+|,\\s+|\\s+)(\\d+(?:[.,]\\d+)?)\\s*${UNIT_PATTERN}\\.?$`,
+    'i',
+  ).exec(line);
+  if (dashOrCommaMatch) {
+    let namePart = dashOrCommaMatch[1].replace(/[—–\-,\s]+$/, '').trim();
+    let size: string | undefined;
+
+    // Parenthesized size anywhere near end: "(р. 48-50/170-176)", "(р. XL)", "(9)"
+    const parenSize = /\(\s*(?:р\.?|разм\.?|размер)?\s*(\d{1,2}(?:-\d{2})?(?:\s*[/]\s*\d{3}-\d{3})?|[23]?XS|[23]?XL|[SML])\s*\)\s*$/i.exec(
+      namePart,
+    );
+    if (parenSize) {
+      size = parenSize[1].replace(/\s+/g, '').toUpperCase();
+      namePart = namePart.slice(0, parenSize.index).replace(/[,\s]+$/, '').trim();
+    } else {
+      const inlineSize = /(?:,|\s)+(?:р\.?|разм\.?|размер)\s*(\d{1,2}(?:-\d{2})?(?:\/\d{3}-\d{3})?|[23]?XS|[23]?XL|[SML])$/i.exec(
+        namePart,
+      );
+      if (inlineSize) {
+        size = inlineSize[1].replace(/\s+/g, '').toUpperCase();
+        namePart = namePart.slice(0, inlineSize.index).replace(/[,\s]+$/, '').trim();
+      } else {
+        const bareTailSize = /\s+(\d{2}-\d{2}\/\d{3}-\d{3}|[23]?XL|[SML])$/i.exec(namePart);
+        if (bareTailSize) {
+          size = bareTailSize[1].replace(/\s+/g, '').toUpperCase();
+          namePart = namePart.slice(0, bareTailSize.index).replace(/[,\s]+$/, '').trim();
+        }
+      }
+    }
+
+    if (namePart.length >= 3 && !/^\d+$/.test(namePart) && !PROSE_SKIP_RE.test(namePart)) {
+      return {
+        name: namePart,
+        size,
+        qty: Number(dashOrCommaMatch[2].replace(',', '.')),
+        unit: normalizeUnit(dashOrCommaMatch[3]),
+        confidence: baseConfidence,
+      };
+    }
+  }
+
+  return null;
+}
+
 /**
- * Fallback line-by-line parser for OCR / digital PDF text lines when table borders are missing.
+ * Detects OCR size-matrix summary tables (header line with 3+ size tokens like
+ * `44-46 48-50 52-54 Всего` or `38 39 40 41 42 Итого`) and expands subsequent
+ * item rows (`Название 2 5 3 1 11`) into individual sized items.
  */
-export function parseFreeformOcrLines(lines: string[], baseConfidence = 72): ParsedMemoItem[] {
+function parseOcrSizeMatrix(lines: string[], baseConfidence: number): ParsedMemoItem[] {
   const items: ParsedMemoItem[] = [];
-  for (const rawLine of lines) {
-    const line = normalizeLatinLookalikes(rawLine);
-    if (line.length < 6) continue;
-    if (/^(автор|дата|служебная|начальнику|директору|согласовано|таблица|итого|приложение)/i.test(line)) {
+  const sizeTokRe = /^(?:\d{2}-\d{2}(?:\/\d{3}-\d{3})?|\d{2}\/\d{3}-\d{3}|3[5-9]|4[0-8]|[23]?XL|[SML])$/i;
+  let sizeHeaders: string[] = [];
+
+  for (const raw of lines) {
+    const line = cleanBorderNoise(raw);
+    if (!line || line.length < 4) continue;
+    const tokens = line.split(/\s+/).filter(Boolean);
+
+    // Check if this line is a size header row (>= 3 size tokens)
+    const sizeHits = tokens.filter((t) => sizeTokRe.test(t));
+    if (sizeHits.length >= 3 && !/^\d+\s+[А-ЯЁа-яё]{4,}/.test(line)) {
+      sizeHeaders = sizeHits.map((t) => t.toUpperCase());
       continue;
     }
-    const m = /^(.+?)\s+(?:р\.?\s*)?((?:\d{2}-\d{2}\/\d{3}-\d{3}|\d{2}\/\d{2}\s+\d{3}\/\d{3}|[23]?XL|[SML]|\d{2}))?\s*(\d+(?:[.,]\d+)?)\s*(шт\.?|пар[ыа]?|компл\.?|уп\.?|мл)\.?$/i.exec(
-      line,
-    );
-    if (m) {
-      const cleanName = m[1].replace(/^\d+[.)]\s*/, '').trim();
-      if (cleanName.length >= 3 && !/^\d+$/.test(cleanName)) {
+
+    if (sizeHeaders.length < 3) continue;
+    if (/^(?:итого|всего|подпись|согласовано)/i.test(line)) continue;
+
+    // Extract leading item name and trailing integer counts
+    const rowMatch = /^(.+?)\s+((?:\d+\s+){2,}\d+)$/.exec(line.replace(/^\d{1,3}[.)]?\s+/, ''));
+    if (!rowMatch) continue;
+    const name = rowMatch[1].replace(/[—–\-,\s]+$/, '').trim();
+    if (name.length < 3 || !/[А-Яа-яЁё]{3,}/.test(name)) continue;
+
+    const nums = rowMatch[2].trim().split(/\s+/).map(Number);
+    // If there is a trailing total column equal to the sum of the first N columns, exclude it
+    const hasTotalCol = nums.length === sizeHeaders.length + 1;
+    const usableCount = hasTotalCol ? sizeHeaders.length : Math.min(nums.length, sizeHeaders.length);
+    const isShoe = /обув|ботин|сапог|сабо|полуботин/i.test(name);
+    const isGlove = /перчат|краг|рукавиц/i.test(name);
+    const unit = isShoe || isGlove ? 'пар' : 'шт.';
+
+    for (let i = 0; i < usableCount; i++) {
+      const qty = nums[i];
+      if (Number.isFinite(qty) && qty > 0 && qty <= 5000) {
         items.push({
-          name: cleanName,
-          size: m[2]?.trim() || undefined,
-          qty: Number(m[3].replace(',', '.')),
-          unit: normalizeUnit(m[4]),
+          name,
+          size: sizeHeaders[i],
+          qty,
+          unit,
           confidence: baseConfidence,
         });
       }
     }
   }
+
   return items;
+}
+
+/**
+ * Fallback line-by-line parser for OCR / digital PDF text lines when table borders are missing.
+ * Supports Page 1 inline prose, bullets, semicolon-separated lists, em-dashes, "в количестве N",
+ * and wrapped 2-line entries (`Название` on line 1, `(р. ...) — N шт.` on line 2).
+ */
+export function parseFreeformOcrLines(lines: string[], baseConfidence = 72): ParsedMemoItem[] {
+  const items: ParsedMemoItem[] = [];
+  let pendingName = '';
+
+  for (const rawLine of lines) {
+    const cleaned = cleanBorderNoise(rawLine);
+    if (cleaned.length < 3) continue;
+
+    // Split semicolon-separated items on one line ("Товар А — 5 шт.; Товар Б — 10 шт.")
+    const clauses = cleaned.includes(';') ? cleaned.split(/\s*;\s*/) : [cleaned];
+
+    for (const clause of clauses) {
+      const trimmed = clause.trim();
+      if (!trimmed) continue;
+
+      const parsed = parseSingleFreeformClause(trimmed, baseConfidence);
+      if (parsed) {
+        items.push(parsed);
+        pendingName = '';
+        continue;
+      }
+
+      // Check if this is a wrapped continuation line with only size + qty (e.g. "(р. 48-50/170-176) — 2 шт.")
+      if (pendingName && clauses.length === 1) {
+        const contMatch = new RegExp(
+          `^(?:\\(\\s*(?:р\\.?|разм\\.?|размер)?\\s*([^)]+?)\\s*\\)|(?:р\\.?|разм\\.?|размер)\\s+([^\\s—–-]+))?\\s*(?:[—–-]|в\\s+количестве)?\\s*(\\d+(?:[.,]\\d+)?)\\s*${UNIT_PATTERN}\\.?$`,
+          'i',
+        ).exec(trimmed);
+        if (contMatch && !PROSE_SKIP_RE.test(pendingName)) {
+          const rawSize = (contMatch[1] || contMatch[2] || '').replace(/\s+/g, '').trim();
+          const validSize =
+            rawSize && /^(?:\d{1,2}(?:-\d{2})?(?:\/\d{3}-\d{3})?|[23]?XS|[23]?XL|[SML])$/i.test(rawSize)
+              ? rawSize.toUpperCase()
+              : undefined;
+          items.push({
+            name: pendingName,
+            size: validSize,
+            qty: Number(contMatch[3].replace(',', '.')),
+            unit: normalizeUnit(contMatch[4]),
+            confidence: Math.max(55, baseConfidence - 6),
+          });
+          pendingName = '';
+          continue;
+        }
+      }
+
+      // Store short descriptive line as potential wrapped item name for next line
+      const candidateName = trimmed
+        .replace(/^[-*•▪●]+\s*/, '')
+        .replace(/^\d{1,3}[.)]\s*/, '')
+        .replace(PROSE_PREFIX_RE, '')
+        .trim();
+      if (
+        candidateName.length >= 4 &&
+        candidateName.length <= 90 &&
+        !PROSE_SKIP_RE.test(candidateName) &&
+        /[А-Яа-яЁё]{3,}/.test(candidateName) &&
+        !/[.!?]$/.test(candidateName)
+      ) {
+        pendingName = candidateName;
+      } else {
+        pendingName = '';
+      }
+    }
+  }
+
+  return items;
+}
+
+/**
+ * Multi-page СЗ parser that handles ALL real-world memo layouts:
+ * - Page 1 inline prose / bullets / semicolon lists
+ * - Multi-page memos with a consolidated/summary table on page 2+ (takes ONLY the
+ *   summary section to avoid double-counting per-employee rows on page 1!)
+ * - OCR size-matrix summary tables (`44-46 48-50 52-54 Всего`)
+ */
+export function parseMemoItemsFromPages(
+  pageTexts: string[],
+  baseConfidence = 72,
+): { items: ParsedMemoItem[]; formatNote?: string } {
+  // 1. Check for a consolidated/summary table marker on any page
+  for (let pIdx = 0; pIdx < pageTexts.length; pIdx++) {
+    const lines = pageTexts[pIdx].split(/\r?\n/);
+    const markerIdx = lines.findIndex((l) => SUMMARY_MARKER_RE.test(l));
+    if (markerIdx < 0) continue;
+
+    // Collect lines from the summary marker across the rest of the document
+    const tailLines = [
+      ...lines.slice(markerIdx),
+      ...pageTexts.slice(pIdx + 1).flatMap((t) => t.split(/\r?\n/)),
+    ];
+    const matrixItems = parseOcrSizeMatrix(tailLines, baseConfidence);
+    const freeItems = parseFreeformOcrLines(tailLines, baseConfidence);
+    const bestSummary = matrixItems.length >= freeItems.length ? matrixItems : freeItems;
+
+    if (bestSummary.length > 0) {
+      return {
+        items: bestSummary,
+        formatNote: `Обнаружена сводная таблица (стр. ${pIdx + 1}) — позиции взяты из неё, чтобы не задвоить количество.`,
+      };
+    }
+  }
+
+  // 2. Otherwise parse all pages (check size-matrix across full doc vs freeform lines)
+  const allLines = pageTexts.flatMap((t) => t.split(/\r?\n/));
+  const matrixItems = parseOcrSizeMatrix(allLines, baseConfidence);
+  const freeItems = parseFreeformOcrLines(allLines, baseConfidence);
+
+  if (matrixItems.length > freeItems.length && matrixItems.length > 0) {
+    return {
+      items: matrixItems,
+      formatNote: 'Распознана размерная матрица — позиции развернуты по размерам.',
+    };
+  }
+  return { items: freeItems };
 }

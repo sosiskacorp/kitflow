@@ -2,7 +2,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { assertValidFileSize, isPdfBytes } from './guards';
 import {
   extractMemoHeader,
-  parseFreeformOcrLines,
+  parseMemoItemsFromPages,
   type ParsedMemoResult,
   type ParsedPagePreview,
 } from './memoHeuristics';
@@ -304,14 +304,15 @@ export async function parsePdfMemo(
   }
 
   onProgress?.('Анализ позиций...', 98);
-  const fullText = previews.map((p) => p.rawText).join('\n');
+  const pageTexts = previews.map((p) => p.rawText);
+  const fullText = pageTexts.join('\n');
   const header = extractMemoHeader(fullText);
-  const items = parseFreeformOcrLines(
-    fullText.split(/\r?\n/),
-    hasDigitalText ? 88 : 68,
-  );
+  const { items, formatNote } = parseMemoItemsFromPages(pageTexts, hasDigitalText ? 88 : 68);
 
   const anomalies = [...header.anomalies];
+  if (formatNote) {
+    anomalies.push(formatNote);
+  }
   if (!hasDigitalText && enableOcr) {
     anomalies.push(
       'Документ является сканом (распознано локальным OCR с автоповоротом). Сверьте размеры и количества со сканом слева (можно использовать лупу).',

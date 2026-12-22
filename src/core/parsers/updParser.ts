@@ -98,19 +98,20 @@ function cleanSellerName(raw: string): string {
   return s;
 }
 
-/** Detects whether OCR/PDF text likely belongs to a Russian УПД (Universal Transfer Document). */
+/** Detects whether OCR/PDF text likely belongs to a Russian УПД or ТОРГ-12 document. */
 export function isLikelyUpdText(text: string): boolean {
   const lower = text.toLowerCase();
   let score = 0;
   if (lower.includes('универсальный передаточный документ') || lower.includes('передаточный документ')) score += 2;
+  if (lower.includes('товарная накладная') || lower.includes('торг-12') || lower.includes('вид упаковки')) score += 2;
   if (lower.includes('счет-фактура') || lower.includes('счёт-фактура')) score += 1;
   if (lower.includes('основание передачи') || lower.includes('документ об отгрузке')) score += 1;
   if (lower.includes('всего к оплате')) score += 1;
-  if (lower.includes('инн/кпп продавца') || lower.includes('продавец:')) score += 1;
+  if (lower.includes('инн/кпп продавца') || lower.includes('продавец:') || lower.includes('поставщик:')) score += 1;
   return score >= 2;
 }
 
-/** Extracts header metadata (number, date, seller, basis, total sum) from a Russian УПД. */
+/** Extracts header metadata (number, date, seller, basis, total sum) from a Russian УПД or ТОРГ-12. */
 export function extractUpdHeader(text: string): Omit<ParsedUpdResult, 'items' | 'rawText'> {
   const clean = text.replace(/\r/g, '');
 
@@ -118,7 +119,7 @@ export function extractUpdHeader(text: string): Omit<ParsedUpdResult, 'items' | 
   let updDate: string | undefined;
 
   const sfMatch =
-    /(?:Счет-фактура|Счёт-фактура|передаточный\s+документ)\s*№\s*([A-Za-zА-ЯЁа-яё0-9\-/]+)\s*(?:—|-)?\s*(?:от|or|ст)\s+([^\n(]+)/i.exec(
+    /(?:Счет-фактура|Счёт-фактура|передаточный\s+документ|Товарная\s+накладная)\s*№\s*([A-Za-zА-ЯЁа-яё0-9\-/]+)\s*(?:—|-)?\s*(?:от|or|ст)\s+([^\n(]+)/i.exec(
       clean,
     );
   if (sfMatch && /\d/.test(sfMatch[1])) {
@@ -157,7 +158,7 @@ export function extractUpdHeader(text: string): Omit<ParsedUpdResult, 'items' | 
   }
 
   let sellerName = '';
-  const sellerMatch = /Продавец[:\s]+([^\n]+?)(?:\s*\(2\)|\s+@\s*|\s+Покупатель|\s{2,}|$)/i.exec(clean);
+  const sellerMatch = /(?:Продавец|Поставщик)[:\s]+([^\n]+?)(?:\s*\(2\)|\s+@\s*|\s+Покупатель|\s{2,}|$)/i.exec(clean);
   if (sellerMatch) {
     sellerName = cleanSellerName(sellerMatch[1]);
   }
@@ -464,7 +465,7 @@ function parseTier2MultiLineBlocks(rawLines: string[]): ParsedUpdItem[] {
       .replace(/\s+\d{1,4}[.,](?:000|00\d)\b.*$/, '')
       .replace(/\s+\d{1,3}(?:[\s\u00a0]\d{3})*[.,]\d{2}\b.*$/, '')
       .replace(/\s+[23Ч£7]\s+\d[\d.,\s]*$/, '')
-      .replace(/\s+(?:без|гез|сез|акциза|22%|20%|10%).*$/i, '')
+      .replace(/\s+(?:без\s+ндс|без|гез|сез|акциза|22%|20%|10%).*$/i, '')
       .replace(/\s+\d{2,}\b.*$/, (m) => (/[()]/.test(m) ? m : ''))
       .replace(/\s+[Ч£]\d?\s*$/, '')
       .replace(/\s+[3]\s*$/, '')

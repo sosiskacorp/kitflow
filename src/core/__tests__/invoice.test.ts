@@ -4,6 +4,7 @@ import {
   extractInvoiceHeader,
   isLikelyInvoiceText,
   matchInvoiceItemToVault,
+  parseInvoiceItemsFromPages,
   parseInvoiceItemsFromText,
 } from '../parsers/invoiceParser';
 
@@ -95,5 +96,29 @@ describe('Invoice Parser & Auto-Matcher', () => {
     expect(items[0].size).toBe('48-50/170-176');
     expect(items[0].qty).toBe(3);
     expect(items[0].totalAmount).toBe(13950);
+  });
+
+  it('parses extended VAT/discount invoices, без НДС invoices, and multi-page invoices', () => {
+    const page1 = `
+      Счет на оплату № К-501 от 19 декабря 2026 г.
+      Поставщик: ИП Тестовый, ИНН 7700000009
+      1 Перчатки защитные (р. 10) 10 пар 100,00 1 000,00 22% 220,00 1 220,00
+      2 Халат рабочий белый (р. 48-50/170-176) 2 шт. 1 500,00 Без НДС 3 000,00
+    `;
+    const page2 = `
+      3 Ботинки защитные (р. 42) 1 пар 4 125,50 4 125,50
+      Итого к оплате: 8 345,50
+    `;
+    const items = parseInvoiceItemsFromPages([page1, page2]);
+    expect(items).toHaveLength(3);
+    expect(items[0].lineNo).toBe(1);
+    expect(items[0].totalAmount).toBe(1220);
+    expect(items[0].unitPrice).toBe(122);
+    expect(items[1].lineNo).toBe(2);
+    expect(items[1].totalAmount).toBe(3000);
+    expect(items[1].unitPrice).toBe(1500);
+    expect(items[2].lineNo).toBe(3);
+    expect(items[2].totalAmount).toBe(4125.5);
+    expect(items[2].unitPrice).toBe(4125.5);
   });
 });

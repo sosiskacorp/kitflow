@@ -162,4 +162,25 @@ describe('УПД Parser & Receipt Auto-Matcher', () => {
     expect(formatRub(7050)).toMatch(/7[\s\u00a0]050,00 ₽/);
     expect(formatRub(undefined)).toBe('—');
   });
+
+  it('detects and extracts ТОРГ-12 delivery notes and без НДС rows', () => {
+    const torg12 = `
+      Товарная накладная № ТН-305 от 20 декабря 2026 г.
+      Форма по ОКУД ТОРГ-12
+      Поставщик: ООО «СпецПоставка-Альфа»
+      Вид упаковки
+      Перчатки х/б (р. 9) 715 пар 100,000 45,50 4 550,00 без НДС 4 550,00
+      Всего к оплате 4 550,00
+    `;
+    expect(isLikelyUpdText(torg12)).toBe(true);
+    const hdr = extractUpdHeader(torg12);
+    expect(hdr.updNumber).toBe('ТН-305');
+    expect(hdr.updDate).toBe('2026-12-20');
+    expect(hdr.sellerName).toBe('ООО «СпецПоставка-Альфа»');
+    const rows = parseUpdItemsFromText(torg12);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].qty).toBe(100);
+    expect(rows[0].unitPrice).toBe(45.5);
+    expect(rows[0].totalAmount).toBe(4550);
+  });
 });

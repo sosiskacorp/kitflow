@@ -31,7 +31,7 @@ import {
   extractInvoiceHeader,
   isLikelyInvoiceText,
   matchInvoiceItemToVault,
-  parseInvoiceItemsFromText,
+  parseInvoiceItemsFromPages,
   type ParsedInvoiceItem,
 } from '../core/parsers/invoiceParser';
 import { type ParsedMemoItem, type ParsedMemoResult } from '../core/parsers/memoHeuristics';
@@ -119,9 +119,10 @@ function buildUpdState(parsed: ParsedMemoResult, doc: VaultDocument) {
 }
 
 function buildInvoiceState(parsed: ParsedMemoResult, doc: VaultDocument) {
-  const combinedText = parsed.pages.map((p) => p.rawText).join('\n');
+  const pageTexts = parsed.pages.map((p) => p.rawText);
+  const combinedText = pageTexts.join('\n');
   const hdr = extractInvoiceHeader(combinedText);
-  const items = parseInvoiceItemsFromText(combinedText);
+  const items = parseInvoiceItemsFromPages(pageTexts);
   const computedSum = roundMoney(items.reduce((acc, it) => acc + (it.totalAmount ?? 0), 0));
   const total = hdr.totalSum ?? (computedSum > 0 ? roundMoney(computedSum) : undefined);
   const rows: InvoiceRowState[] = items.map((it) => {
