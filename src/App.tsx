@@ -3,6 +3,7 @@ import {
   BookOpen,
   Calculator,
   ClipboardList,
+  Cloud,
   Eye,
   EyeOff,
   FileUp,
@@ -11,6 +12,7 @@ import {
   Lock,
   Mail,
   Moon,
+  RefreshCw,
   Settings,
   Sun,
 } from 'lucide-react';
@@ -99,10 +101,13 @@ export function App() {
         mode={vault.state === 'create' ? 'create' : 'unlock'}
         biometricAvailable={vault.biometricAvailable}
         biometricEnabled={vault.biometricEnabled}
+        cloudEnabled={Boolean(vault.cloudConfig)}
         busy={vault.busy}
         error={vault.error}
         onCreate={vault.createVault}
         onUnlock={vault.unlockVault}
+        onCloudLogin={vault.cloudLogin}
+        onSaveCloudConfig={vault.saveCloudConfig}
         onUnlockBiometric={vault.unlockWithBiometric}
         onRestoreVaultFile={vault.restoreFromVaultFile}
       />
@@ -176,6 +181,30 @@ export function App() {
         <header className="topbar">
           <div className="topbar-title">{currentMeta.label}</div>
           <div className="topbar-actions">
+            {vault.cloudUser && (
+              <button
+                className="btn btn-sm"
+                onClick={() => void vault.syncNow()}
+                title={
+                  vault.syncStatus === 'error'
+                    ? vault.syncError ?? 'Ошибка синхронизации'
+                    : vault.lastSyncedAt
+                      ? `Синхронизировано: ${new Date(vault.lastSyncedAt).toLocaleTimeString('ru-RU')}`
+                      : 'Синхронизировать сейчас'
+                }
+              >
+                {vault.syncStatus === 'syncing' ? (
+                  <RefreshCw size={13} />
+                ) : (
+                  <Cloud size={13} />
+                )}{' '}
+                {vault.syncStatus === 'syncing'
+                  ? 'Синхр...'
+                  : vault.syncStatus === 'error'
+                    ? 'Повторить'
+                    : 'Облако'}
+              </button>
+            )}
             {tab !== 'import' && (
               <button
                 className="btn btn-primary btn-sm"
@@ -235,6 +264,13 @@ export function App() {
               doc={doc}
               biometricAvailable={vault.biometricAvailable}
               biometricEnabled={vault.biometricEnabled}
+              cloudConfig={vault.cloudConfig}
+              cloudUser={vault.cloudUser}
+              syncStatus={vault.syncStatus}
+              lastSyncedAt={vault.lastSyncedAt}
+              syncError={vault.syncError}
+              onSaveCloudConfig={vault.saveCloudConfig}
+              onSyncNow={vault.syncNow}
               onUpdateDoc={vault.updateDoc}
               onEnableBiometric={vault.enableBiometric}
               onDisableBiometric={vault.disableBiometric}

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { BookPlus, CheckSquare, FileText, FileUp, Plus, Search, Trash2 } from 'lucide-react';
+import { BookPlus, CheckSquare, FileSpreadsheet, FileText, FileUp, Plus, Search, Trash2 } from 'lucide-react';
 import {
   formatRuDate,
   ITEM_STATUSES,
@@ -13,6 +13,7 @@ import {
   type VaultDocument,
 } from '../core/domain/schema';
 import { matchSupplierForItem } from '../core/matching/matcher';
+import { importWorkbookXlsx } from '../core/parsers/xlsxImporter';
 
 interface RequestsViewProps {
   doc: VaultDocument;
@@ -38,6 +39,38 @@ export function RequestsView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkStatus, setBulkStatus] = useState<ItemStatus>('requested');
   const [showAdd, setShowAdd] = useState(false);
+  const [importingXlsx, setImportingXlsx] = useState(false);
+
+  const handleQuickXlsxImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportingXlsx(true);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const { doc: imported, stats } = await importWorkbookXlsx(bytes, file.name);
+      await onUpdateDoc(
+        (prev) => ({
+          ...imported,
+          security: prev.security,
+          auditLog: prev.auditLog,
+        }),
+        {
+          action: 'XLSX_IMPORTED',
+          entityType: 'vault',
+          entityId: file.name,
+          summary: `Импортирована книга ${file.name}: поставщиков ${stats.suppliersCount}, правил ${stats.rulesCount}, СЗ ${stats.memosCount}, активных ${stats.activeItemsCount}`,
+        },
+      );
+      onNotify(
+        `База загружена: ${stats.memosCount} СЗ, ${stats.activeItemsCount} к заказу, ${stats.orderedItemsCount} заказано`,
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Не удалось импортировать Excel.');
+    } finally {
+      setImportingXlsx(false);
+    }
+  };
 
   // New memo / item modal state
   const [newMemoNo, setNewMemoNo] = useState('');
@@ -311,13 +344,24 @@ export function RequestsView({
             либо добавьте заявку вручную.
           </p>
           <div className="toolbar">
+            <label className="btn btn-primary" style={{ cursor: 'pointer' }}>
+              <FileSpreadsheet size={15} />
+              {importingXlsx ? 'Импорт Excel...' : 'Загрузить таблицу Excel (.xlsx)'}
+              <input
+                type="file"
+                accept=".xlsx,.xls"
+                disabled={importingXlsx}
+                onChange={(e) => void handleQuickXlsxImport(e)}
+                style={{ display: 'none' }}
+              />
+            </label>
             {onNavigate && (
-              <button className="btn btn-primary" onClick={() => onNavigate('import')}>
-                <FileUp size={15} /> Импортировать PDF / DOCX / Excel
+              <button className="btn" onClick={() => onNavigate('import')}>
+                <FileUp size={15} /> Импорт PDF / DOCX
               </button>
             )}
             <button className="btn" onClick={() => setShowAdd(true)}>
-              <Plus size={15} /> Добавить заявку вручную
+              <Plus size={15} /> Добавить вручную
             </button>
           </div>
         </div>

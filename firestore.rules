@@ -1,0 +1,127 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structure:
+//
+// Document: /users/{userId}/vault/main
+// Fields:
+//   - v: int (required, must equal 1) - document format version
+//   - updatedAt: string (required, 1..64 chars) - ISO 8601 sync timestamp
+//   - header: map (required, strict keys) - PBKDF2-SHA256 key-wrapping metadata
+//       - v: int (required, must equal 1)
+//       - kdf: string (required, must equal 'PBKDF2-SHA256')
+//       - iterations: int (required, 10000..5000000)
+//       - salt: string (required, 1..256 chars, base64)
+//       - wrappedDekIv: string (required, 1..128 chars, base64)
+//       - wrappedDekCiphertext: string (required, 1..512 chars, base64)
+//       - createdAt: string (optional, 1..64 chars)
+//       - updatedAt: string (optional, 1..64 chars)
+//   - envelope: map (required, strict keys) - AES-256-GCM encrypted vault payload
+//       - v: int (optional, if present must equal 1)
+//       - alg: string (required, must equal 'AES-256-GCM')
+//       - iv: string (required, 1..128 chars, base64)
+//       - aad: string (required, 1..256 chars)
+//       - ciphertext: string (required, 1..900000 chars, base64; bounded below 1 MiB doc limit)
+//
+// Note: No PII or plaintext business data is stored in Firestore; the vault payload
+// is encrypted client-side before upload. Access is strictly owner-only.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is authenticated via Firebase Auth
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path for {userId}.
+    // To lock the entire database to a single personal UID, replace the return line with:
+    //   return isAuthenticated() && request.auth.uid == userId && request.auth.uid == '<OWNER_UID>';
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate that a value is a string within inclusive byte/char length bounds
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate an optional string field inside a map
+    function isValidOptionalString(mapData, field, minLen, maxLen) {
+      return !(field in mapData) || isBoundedString(mapData[field], minLen, maxLen);
+    }
+
+    // Validate VaultHeader map structure, types, algorithms, and bounds
+    function isValidHeader(header) {
+      let required = ['v', 'kdf', 'iterations', 'salt', 'wrappedDekIv', 'wrappedDekCiphertext'];
+      let allowed = ['v', 'kdf', 'iterations', 'salt', 'wrappedDekIv', 'wrappedDekCiphertext', 'createdAt', 'updatedAt'];
+      return header is map &&
+        header.keys().hasAll(required) &&
+        header.keys().hasOnly(allowed) &&
+        header.v is int &&
+        header.v == 1 &&
+        header.kdf is string &&
+        header.kdf == 'PBKDF2-SHA256' &&
+        header.iterations is int &&
+        header.iterations >= 10000 &&
+        header.iterations <= 5000000 &&
+        isBoundedString(header.salt, 1, 256) &&
+        isBoundedString(header.wrappedDekIv, 1, 128) &&
+        isBoundedString(header.wrappedDekCiphertext, 1, 512) &&
+        isValidOptionalString(header, 'createdAt', 1, 64) &&
+        isValidOptionalString(header, 'updatedAt', 1, 64);
+    }
+
+    // Validate EncryptedEnvelope map structure, types, algorithm, and size bounds
+    function isValidEnvelope(envelope) {
+      let required = ['alg', 'iv', 'aad', 'ciphertext'];
+      let allowed = ['v', 'alg', 'iv', 'aad', 'ciphertext'];
+      return envelope is map &&
+        envelope.keys().hasAll(required) &&
+        envelope.keys().hasOnly(allowed) &&
+        (!('v' in envelope) || (envelope.v is int && envelope.v == 1)) &&
+        envelope.alg is string &&
+        envelope.alg == 'AES-256-GCM' &&
+        isBoundedString(envelope.iv, 1, 128) &&
+        isBoundedString(envelope.aad, 1, 256) &&
+        isBoundedString(envelope.ciphertext, 1, 900000);
+    }
+
+    // Domain validator applied to BOTH create and update operations
+    function isValidVaultDoc(data) {
+      let fields = ['v', 'updatedAt', 'header', 'envelope'];
+      return data.keys().hasAll(fields) &&
+        data.keys().hasOnly(fields) &&
+        data.v is int &&
+        data.v == 1 &&
+        isBoundedString(data.updatedAt, 1, 64) &&
+        isValidHeader(data.header) &&
+        isValidEnvelope(data.envelope);
+    }
+
+    // ===============================================================
+    // Collections
+    // ===============================================================
+
+    // Encrypted single-document vault per authenticated user
+    match /users/{userId}/vault/main {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidVaultDoc(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

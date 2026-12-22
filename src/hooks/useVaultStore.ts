@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { appendAuditEntry } from '../core/crypto/audit';
 import {
   createVaultHeader,
+  decryptJson,
   decryptVaultFile,
   rewrapDek,
   unlockDek,
@@ -13,9 +14,23 @@ import {
 } from '../core/crypto/webauthn';
 import { createDemoVault, createEmptyVault } from '../core/domain/factory';
 import type { VaultDocument, VaultHeader } from '../core/domain/schema';
+import {
+  cloudPullEncryptedVault,
+  cloudPushEncryptedVault,
+  cloudSignIn,
+  cloudSignOut,
+  loadCloudConfig,
+  saveCloudConfigToStorage,
+  type CloudUser,
+  type FirebaseCloudConfig,
+} from '../core/sync/firebaseSync';
+import { mergeVaultDocuments } from '../core/sync/mergeVault';
 import { encryptedIndexedDbStore, type VaultStorage } from '../storage/vaultStorage';
 
 export type VaultState = 'loading' | 'create' | 'unlock' | 'ready';
+export type SyncStatus = 'local' | 'syncing' | 'synced' | 'error';
+
+const AAD_DOC = 'records:vault-doc-v1:v1';
 
 // Remember only non-sensitive biometric flag (credentialId is a public WebAuthn handle).
 // Zero business data ever touches localStorage.
@@ -36,12 +51,25 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       return null;
     }
   });
+  const [cloudConfig, setCloudConfig] = useState<FirebaseCloudConfig | null>(() => loadCloudConfig());
+  const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('local');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   // Non-extractable DEK lives strictly in RAM while unlocked
   const dekRef = useRef<CryptoKey | null>(null);
   const headerRef = useRef<VaultHeader | null>(null);
+  const docRef = useRef<VaultDocument | null>(null);
+  const cloudConfigRef = useRef<FirebaseCloudConfig | null>(cloudConfig);
+  const cloudUserRef = useRef<CloudUser | null>(cloudUser);
+  const pushTimerRef = useRef<number | null>(null);
   const lastActivityRef = useRef<number>(Date.now());
   const sessionPassphraseHintRef = useRef<string | null>(null); // cleared on lock
+
+  cloudConfigRef.current = cloudConfig;
+  cloudUserRef.current = cloudUser;
+  docRef.current = doc;
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -74,9 +102,62 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     };
   }, [storage]);
 
+  const pushCurrentEnvelope = useCallback(
+    async (cfg: FirebaseCloudConfig, user: CloudUser) => {
+      const hdr = headerRef.current;
+      const rawEnv = await storage.getRawEnvelope();
+      if (!hdr || !rawEnv) return;
+      await cloudPushEncryptedVault(cfg, user.uid, {
+        v: 1,
+        updatedAt: new Date().toISOString(),
+        header: hdr,
+        envelope: rawEnv,
+      });
+      const ts = new Date().toISOString();
+      setLastSyncedAt(ts);
+      setSyncError(null);
+      setSyncStatus('synced');
+    },
+    [storage],
+  );
+
+  const scheduleCloudPush = useCallback(() => {
+    const cfg = cloudConfigRef.current;
+    const user = cloudUserRef.current;
+    if (!cfg || !user || !dekRef.current || !headerRef.current) return;
+    if (pushTimerRef.current !== null) {
+      window.clearTimeout(pushTimerRef.current);
+    }
+    setSyncStatus('syncing');
+    pushTimerRef.current = window.setTimeout(() => {
+      pushTimerRef.current = null;
+      const activeCfg = cloudConfigRef.current;
+      const activeUser = cloudUserRef.current;
+      if (!activeCfg || !activeUser || !dekRef.current || !headerRef.current) return;
+      void pushCurrentEnvelope(activeCfg, activeUser).catch((err) => {
+        setSyncStatus('error');
+        setSyncError(err instanceof Error ? err.message : 'Ошибка синхронизации');
+      });
+    }, 1500);
+  }, [pushCurrentEnvelope]);
+
   const lockVault = useCallback(() => {
+    if (pushTimerRef.current !== null) {
+      window.clearTimeout(pushTimerRef.current);
+      pushTimerRef.current = null;
+    }
+    const cfg = cloudConfigRef.current;
+    const user = cloudUserRef.current;
+    if (cfg && user) {
+      void cloudSignOut(cfg).catch(() => {
+        // Ignore network errors on sign-out
+      });
+    }
     dekRef.current = null;
     sessionPassphraseHintRef.current = null;
+    setCloudUser(null);
+    setSyncStatus('local');
+    setSyncError(null);
     setDoc(null);
     setError(null);
     setState(headerRef.current ? 'unlock' : 'create');
@@ -140,9 +221,11 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         next = { ...next, auditLog: nextLog };
       }
       setDoc(next);
+      docRef.current = next;
       await persistDoc(next);
+      scheduleCloudPush();
     },
-    [doc, persistDoc],
+    [doc, persistDoc, scheduleCloudPush],
   );
 
   const createVault = useCallback(
@@ -316,6 +399,168 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     [storage],
   );
 
+  const saveCloudConfig = useCallback(
+    (cfg: FirebaseCloudConfig | null) => {
+      saveCloudConfigToStorage(cfg);
+      setCloudConfig(cfg);
+      cloudConfigRef.current = cfg;
+      if (!cfg) {
+        setCloudUser(null);
+        setSyncStatus('local');
+        setLastSyncedAt(null);
+        setSyncError(null);
+        notify('Облачная синхронизация отключена');
+      } else {
+        notify('Конфигурация облака сохранена');
+      }
+    },
+    [notify],
+  );
+
+  const cloudLogin = useCallback(
+    async (login: string, password: string) => {
+      const cfg = cloudConfigRef.current;
+      if (!cfg) {
+        setError('Сначала укажите конфигурацию облака (Firebase).');
+        return;
+      }
+      setBusy(true);
+      setError(null);
+      setSyncError(null);
+      setSyncStatus('syncing');
+      try {
+        const user = await cloudSignIn(cfg, login, password);
+        const remote = await cloudPullEncryptedVault(cfg, user.uid);
+
+        let finalHeader: VaultHeader;
+        let finalDek: CryptoKey;
+        let finalDoc: VaultDocument;
+
+        if (remote) {
+          finalHeader = remote.header;
+          finalDek = await unlockDek(remote.header, password);
+          const remoteDoc = await decryptJson<VaultDocument>(finalDek, remote.envelope, AAD_DOC);
+
+          // Try merging with local IndexedDB copy if it unlocks with the same password
+          let localDoc: VaultDocument | null = null;
+          const localHdr = await storage.getHeader();
+          if (localHdr) {
+            try {
+              const localDek = await unlockDek(localHdr, password);
+              localDoc = await storage.loadDocument(localDek);
+            } catch {
+              // Ignore local copy if encrypted with another password
+            }
+          }
+          finalDoc = localDoc ? mergeVaultDocuments(localDoc, remoteDoc) : remoteDoc;
+          await storage.setHeader(finalHeader);
+          await storage.saveDocument(finalDek, finalDoc);
+          if (localDoc) {
+            const rawEnv = await storage.getRawEnvelope();
+            if (rawEnv) {
+              await cloudPushEncryptedVault(cfg, user.uid, {
+                v: 1,
+                updatedAt: new Date().toISOString(),
+                header: finalHeader,
+                envelope: rawEnv,
+              });
+            }
+          }
+        } else {
+          // First login on this cloud account: push existing local vault if unlockable, else create fresh
+          const localHdr = await storage.getHeader();
+          if (localHdr) {
+            try {
+              finalDek = await unlockDek(localHdr, password);
+              finalHeader = localHdr;
+              finalDoc = (await storage.loadDocument(finalDek)) ?? createEmptyVault();
+            } catch {
+              const created = await createVaultHeader(password);
+              finalHeader = created.header;
+              finalDek = created.dek;
+              finalDoc = createEmptyVault();
+            }
+          } else {
+            const created = await createVaultHeader(password);
+            finalHeader = created.header;
+            finalDek = created.dek;
+            finalDoc = createEmptyVault();
+          }
+          finalDoc.auditLog = await appendAuditEntry(
+            finalDoc.auditLog,
+            'CLOUD_LINKED',
+            'sync',
+            user.uid,
+            `Привязана облачная синхронизация (${user.email})`,
+          );
+          await storage.setHeader(finalHeader);
+          await storage.saveDocument(finalDek, finalDoc);
+          const rawEnv = await storage.getRawEnvelope();
+          if (rawEnv) {
+            await cloudPushEncryptedVault(cfg, user.uid, {
+              v: 1,
+              updatedAt: new Date().toISOString(),
+              header: finalHeader,
+              envelope: rawEnv,
+            });
+          }
+        }
+
+        headerRef.current = finalHeader;
+        dekRef.current = finalDek;
+        docRef.current = finalDoc;
+        lastActivityRef.current = Date.now();
+        setCloudUser(user);
+        setDoc(finalDoc);
+        setPrivacyMode(finalDoc.security.privacyModeDefault);
+        setLastSyncedAt(new Date().toISOString());
+        setSyncStatus('synced');
+        setState('ready');
+        notify('Вход выполнен, данные синхронизированы');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Ошибка облачного входа.';
+        setError(msg);
+        setSyncError(msg);
+        setSyncStatus('error');
+      } finally {
+        setBusy(false);
+      }
+    },
+    [storage, notify],
+  );
+
+  const syncNow = useCallback(async () => {
+    const cfg = cloudConfigRef.current;
+    const user = cloudUserRef.current;
+    const dek = dekRef.current;
+    const hdr = headerRef.current;
+    const currentDoc = docRef.current;
+    if (!cfg || !user || !dek || !hdr || !currentDoc) {
+      notify('Сначала войдите в облачный аккаунт');
+      return;
+    }
+    setSyncStatus('syncing');
+    setSyncError(null);
+    try {
+      const remote = await cloudPullEncryptedVault(cfg, user.uid);
+      let nextDoc = currentDoc;
+      if (remote) {
+        const remoteDoc = await decryptJson<VaultDocument>(dek, remote.envelope, AAD_DOC);
+        nextDoc = mergeVaultDocuments(currentDoc, remoteDoc);
+      }
+      setDoc(nextDoc);
+      docRef.current = nextDoc;
+      await storage.saveDocument(dek, nextDoc);
+      await pushCurrentEnvelope(cfg, user);
+      notify('Синхронизация завершена');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Ошибка синхронизации';
+      setSyncStatus('error');
+      setSyncError(msg);
+      notify(msg);
+    }
+  }, [storage, pushCurrentEnvelope, notify]);
+
   return {
     state,
     doc,
@@ -326,6 +571,14 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     setPrivacyMode,
     biometricAvailable,
     biometricEnabled: Boolean(biometricCredentialId),
+    cloudConfig,
+    cloudUser,
+    syncStatus,
+    lastSyncedAt,
+    syncError,
+    saveCloudConfig,
+    cloudLogin,
+    syncNow,
     notify,
     createVault,
     unlockVault,

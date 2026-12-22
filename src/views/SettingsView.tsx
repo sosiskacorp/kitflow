@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import {
   CheckCircle2,
+  Cloud,
   Download,
   FileSpreadsheet,
   Fingerprint,
   KeyRound,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -13,12 +15,25 @@ import { verifyAuditChain, type AuditVerificationResult } from '../core/crypto/a
 import { encryptVaultFile } from '../core/crypto/envelope';
 import { todayIsoDate, type VaultDocument } from '../core/domain/schema';
 import { exportVaultToXlsx } from '../core/exporters/xlsxExporter';
+import {
+  parseFirebaseConfigInput,
+  type CloudUser,
+  type FirebaseCloudConfig,
+} from '../core/sync/firebaseSync';
+import type { SyncStatus } from '../hooks/useVaultStore';
 import { downloadBytes, downloadText } from '../utils/download';
 
 interface SettingsViewProps {
   doc: VaultDocument;
   biometricAvailable: boolean;
   biometricEnabled: boolean;
+  cloudConfig: FirebaseCloudConfig | null;
+  cloudUser: CloudUser | null;
+  syncStatus: SyncStatus;
+  lastSyncedAt: string | null;
+  syncError: string | null;
+  onSaveCloudConfig: (cfg: FirebaseCloudConfig | null) => void;
+  onSyncNow: () => Promise<void>;
   onUpdateDoc: (
     updater: (prev: VaultDocument) => VaultDocument,
     audit?: { action: string; entityType: string; entityId: string; summary: string },
@@ -34,6 +49,13 @@ export function SettingsView({
   doc,
   biometricAvailable,
   biometricEnabled,
+  cloudConfig,
+  cloudUser,
+  syncStatus,
+  lastSyncedAt,
+  syncError,
+  onSaveCloudConfig,
+  onSyncNow,
   onUpdateDoc,
   onEnableBiometric,
   onDisableBiometric,
@@ -47,6 +69,22 @@ export function SettingsView({
   const [passMsg, setPassMsg] = useState<string | null>(null);
   const [auditResult, setAuditResult] = useState<AuditVerificationResult | null>(null);
   const [confirmDestroy, setConfirmDestroy] = useState('');
+  const [cloudInput, setCloudInput] = useState(
+    () => (cloudConfig ? JSON.stringify(cloudConfig, null, 2) : ''),
+  );
+  const [cloudMsg, setCloudMsg] = useState<string | null>(null);
+
+  const handleSaveCloud = () => {
+    setCloudMsg(null);
+    const parsed = parseFirebaseConfigInput(cloudInput);
+    if (!parsed) {
+      setCloudMsg('Не удалось распознать конфиг: вставьте firebaseConfig с полями apiKey, authDomain, projectId, appId.');
+      return;
+    }
+    onSaveCloudConfig(parsed);
+    setCloudInput(JSON.stringify(parsed, null, 2));
+    setCloudMsg('Сохранено! При следующем входе вы сможете войти по логину и паролю.');
+  };
 
   const handleExportSizVault = async () => {
     if (backupPass.length < 8) {
@@ -95,6 +133,88 @@ export function SettingsView({
 
   return (
     <>
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div className="card-title">
+          <span className="row-inline">
+            <Cloud size={16} /> Облачная синхронизация (между устройствами)
+          </span>
+          {cloudUser && (
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={syncStatus === 'syncing'}
+              onClick={() => void onSyncNow()}
+            >
+              <RefreshCw size={13} />{' '}
+              {syncStatus === 'syncing' ? 'Синхронизация...' : 'Синхронизировать сейчас'}
+            </button>
+          )}
+        </div>
+
+        <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
+          Вход по логину и паролю с любого ПК. Данные шифруются <code>AES-256-GCM</code> в браузере
+          до отправки в ваш личный бесплатный проект Firebase — в облаке лежит только шифротекст.
+        </p>
+
+        {cloudUser && (
+          <div className="alert alert-success" style={{ fontSize: 12.5 }}>
+            <CheckCircle2 size={15} style={{ flexShrink: 0 }} />
+            <span>
+              Аккаунт: <strong>{cloudUser.email}</strong>
+              {lastSyncedAt
+                ? ` · Последняя синхронизация: ${new Date(lastSyncedAt).toLocaleString('ru-RU')}`
+                : ''}
+            </span>
+          </div>
+        )}
+        {syncError && <div className="alert alert-danger">{syncError}</div>}
+
+        <div className="field">
+          <label className="field-label" htmlFor="settings-cloud-cfg">
+            Конфигурация Firebase (JSON или JS-объект firebaseConfig)
+          </label>
+          <textarea
+            id="settings-cloud-cfg"
+            className="textarea"
+            rows={5}
+            value={cloudInput}
+            onChange={(e) => setCloudInput(e.target.value)}
+            placeholder={`{\n  "apiKey": "...",\n  "authDomain": "...",\n  "projectId": "...",\n  "appId": "..."\n}`}
+          />
+        </div>
+
+        {cloudMsg && <div className="alert alert-info">{cloudMsg}</div>}
+
+        <div className="toolbar">
+          <button className="btn btn-primary" onClick={handleSaveCloud}>
+            Сохранить конфиг
+          </button>
+          {cloudConfig && (
+            <button
+              className="btn"
+              onClick={() => {
+                onSaveCloudConfig(null);
+                setCloudInput('');
+                setCloudMsg('Облако отключено — используется локальный режим.');
+              }}
+            >
+              Отключить облако
+            </button>
+          )}
+        </div>
+
+        <details style={{ fontSize: 12.5 }}>
+          <summary style={{ cursor: 'pointer', color: 'var(--text-muted)' }}>
+            Как бесплатно настроить за 2 минуты (доступ только у вас)
+          </summary>
+          <ol className="muted" style={{ margin: '8px 0 0', paddingLeft: 18, lineHeight: 1.6 }}>
+            <li>Создайте бесплатный проект на console.firebase.google.com и добавьте Web-приложение.</li>
+            <li>В разделе Authentication → Sign-in method включите «Email/Password» и вручную создайте 1 пользователя (ваш логин/пароль).</li>
+            <li>В Firestore Database создайте базу и опубликуйте правила из файла <code>firestore.rules</code> в репозитории.</li>
+            <li>Вставьте сюда <code>firebaseConfig</code> — после этого вход по логину и паролю работает на любом компьютере.</li>
+          </ol>
+        </details>
+      </div>
+
       <div className="grid-2">
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div className="card-title">
