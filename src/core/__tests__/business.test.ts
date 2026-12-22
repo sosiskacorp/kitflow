@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDemoVault } from '../domain/factory';
+import { findBestProductCard, normalizeProductName } from '../domain/productCards';
+import type { ProductCard } from '../domain/schema';
 import { buildLimitReport, evaluateInvoiceLimit, parseInvoiceDateIso } from '../limits/limitEngine';
 import { buildEmlContent, buildOrderBaskets, generateSupplierLetter } from '../letters/letterGenerator';
 import { detectDuplicates, matchSupplierForItem } from '../matching/matcher';
@@ -144,5 +146,21 @@ describe('Matching Engine, Limits, Letters, Parsers & Exporters', () => {
     expect(docxBytes[0]).toBe(0x50);
     expect(docxBytes[1]).toBe(0x4b);
     expect(docxBytes.byteLength).toBeGreaterThan(2000);
+  });
+
+  it('finds product cards by exact or fuzzy swapped-word match', () => {
+    const sampleCard: ProductCard = {
+      id: 'card_1',
+      normalizedName: normalizeProductName('Перчатки нитриловые защитные'),
+      displayName: 'Перчатки нитриловые защитные',
+      updatedAt: '2026-12-22T00:00:00.000Z',
+    };
+    const map = new Map([[sampleCard.normalizedName, sampleCard]]);
+    // Exact match ignoring size suffix
+    expect(findBestProductCard('Перчатки нитриловые защитные (р. 9)', map)?.id).toBe('card_1');
+    // Swapped word order fuzzy match
+    expect(findBestProductCard('Защитные перчатки нитриловые', map)?.id).toBe('card_1');
+    // Unrelated product should not match
+    expect(findBestProductCard('Каска строительная белая', map)).toBeUndefined();
   });
 });

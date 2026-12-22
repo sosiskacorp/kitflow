@@ -17,7 +17,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ProductCardDrawer } from '../components/ProductCardDrawer';
-import { normalizeProductName } from '../core/domain/productCards';
+import { findBestProductCard } from '../core/domain/productCards';
 import {
   formatRuDate,
   ITEM_STATUSES,
@@ -632,7 +632,7 @@ export function RequestsView({
 
                   <td>
                     {(() => {
-                      const card = cardsByNormalizedName.get(normalizeProductName(it.name));
+                      const card = findBestProductCard(it.name, cardsByNormalizedName);
                       const displayTicket = it.ticketNo || memo?.ovsNo || '';
                       const isEditingTicket = editingCell?.itemId === it.id && editingCell.field === 'ticket';
                       return (
@@ -898,9 +898,16 @@ export function RequestsView({
           </div>
 
           <div className="row-inline" style={{ gap: 8 }}>
-            {doc.items.length > 0 && Object.keys(cards).length === 0 && onImportCards && (
-              <label className="btn" style={{ cursor: 'pointer' }} title="Импортировать каталог карточек товаров с фото (.json)">
-                <Package size={15} /> Загрузить карточки
+            {doc.items.length > 0 && onImportCards && (
+              <label
+                className="btn"
+                style={{ cursor: 'pointer' }}
+                title="Загрузить или обновить каталог карточек товаров с фото (.json)"
+              >
+                <Package size={15} />{' '}
+                {Object.keys(cards).length === 0
+                  ? 'Загрузить карточки'
+                  : `Карточки (${Object.keys(cards).length})`}
                 <input
                   type="file"
                   accept=".json"
@@ -1267,7 +1274,7 @@ export function RequestsView({
       {drawerItem && (
         <ProductCardDrawer
           item={drawerItem}
-          existingCard={cardsByNormalizedName.get(normalizeProductName(drawerItem.name))}
+          existingCard={findBestProductCard(drawerItem.name, cardsByNormalizedName)}
           onClose={() => setDrawerItem(null)}
           onSaveCard={onSaveCard}
           onDeleteCard={onDeleteCard}

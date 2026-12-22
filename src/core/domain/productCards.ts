@@ -22,6 +22,57 @@ export async function computeProductCardId(normalizedName: string): Promise<stri
   return `card_${digest.slice(0, 16)}`;
 }
 
+function cardTokens(text: string): Set<string> {
+  return new Set(
+    normalizeProductName(text)
+      .split(/[\s,.;:()/"'«»-]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 3),
+  );
+}
+
+/**
+ * Finds the best matching ProductCard for a request line item:
+ * 1) Exact match on `normalizeProductName(itemName)`.
+ * 2) Fuzzy fallback: token containment/Jaccard >= 0.72 with >= 2 shared tokens (length >= 3).
+ */
+export function findBestProductCard(
+  itemName: string,
+  cardsByNormalizedName: Map<string, ProductCard>,
+): ProductCard | undefined {
+  const norm = normalizeProductName(itemName);
+  if (!norm) return undefined;
+  const exact = cardsByNormalizedName.get(norm);
+  if (exact) return exact;
+
+  const targetTokens = cardTokens(norm);
+  if (targetTokens.size < 2) return undefined;
+
+  let bestCard: ProductCard | undefined;
+  let bestScore = 0;
+
+  for (const [key, card] of cardsByNormalizedName.entries()) {
+    const candTokens = cardTokens(key);
+    if (candTokens.size < 2) continue;
+    let shared = 0;
+    for (const tok of targetTokens) {
+      if (candTokens.has(tok)) shared += 1;
+    }
+    if (shared < 2) continue;
+    const minLen = Math.min(targetTokens.size, candTokens.size);
+    const unionLen = targetTokens.size + candTokens.size - shared;
+    const containment = shared / minLen;
+    const jaccard = shared / unionLen;
+    const score = Math.max(jaccard, containment * 0.92);
+    if (score >= 0.72 && score > bestScore) {
+      bestScore = score;
+      bestCard = card;
+    }
+  }
+
+  return bestCard;
+}
+
 /** Compresses any image Blob/File to a lightweight WebP/JPEG data URL in the browser. */
 export async function compressImageBlob(
   blob: Blob,
