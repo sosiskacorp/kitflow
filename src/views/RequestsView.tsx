@@ -45,6 +45,7 @@ interface RequestsViewProps {
   ) => Promise<void>;
   onSaveCard: (card: ProductCard) => Promise<void>;
   onDeleteCard: (cardId: string) => Promise<void>;
+  onImportCards?: (incoming: Partial<ProductCard>[]) => Promise<number>;
   onNotify: (msg: string) => void;
   onGetAttachment: (id: string) => Promise<Uint8Array | null>;
   onNavigate?: (tab: string) => void;
@@ -89,6 +90,7 @@ export function RequestsView({
   onUpdateDoc,
   onSaveCard,
   onDeleteCard,
+  onImportCards,
   onNotify,
   onGetAttachment,
   onNavigate,
@@ -895,9 +897,38 @@ export function RequestsView({
             </button>
           </div>
 
-          <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
-            <Plus size={15} /> Новая позиция
-          </button>
+          <div className="row-inline" style={{ gap: 8 }}>
+            {doc.items.length > 0 && Object.keys(cards).length === 0 && onImportCards && (
+              <label className="btn" style={{ cursor: 'pointer' }} title="Импортировать каталог карточек товаров с фото (.json)">
+                <Package size={15} /> Загрузить карточки
+                <input
+                  type="file"
+                  accept=".json"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!f) return;
+                    void f.text().then(async (txt) => {
+                      try {
+                        const parsed = JSON.parse(txt) as unknown;
+                        if (!Array.isArray(parsed)) {
+                          onNotify('Ожидается JSON-массив карточек товаров.');
+                          return;
+                        }
+                        await onImportCards(parsed as Partial<ProductCard>[]);
+                      } catch {
+                        onNotify('Не удалось прочитать JSON-файл карточек.');
+                      }
+                    });
+                  }}
+                />
+              </label>
+            )}
+            <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
+              <Plus size={15} /> Новая позиция
+            </button>
+          </div>
         </div>
 
         <div className="req-toolbar-bottom">

@@ -174,7 +174,7 @@ export function App() {
             <span>Выйти</span>
           </button>
           <div className="muted" style={{ fontSize: 10.5, padding: '2px 12px 0' }}>
-            KitFlow v1.4.0
+            KitFlow v1.5.0
           </div>
         </div>
       </aside>
@@ -243,6 +243,7 @@ export function App() {
               onUpdateDoc={vault.updateDoc}
               onSaveCard={vault.saveProductCard}
               onDeleteCard={vault.deleteProductCard}
+              onImportCards={vault.importProductCards}
               onNotify={vault.notify}
               onGetAttachment={vault.getEncryptedAttachment}
               onNavigate={(t) => setTab(t as TabId)}

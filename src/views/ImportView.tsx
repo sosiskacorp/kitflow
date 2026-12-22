@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   FileUp,
   Plus,
+  Receipt,
   RotateCw,
   Trash2,
 } from 'lucide-react';
@@ -21,6 +22,13 @@ import {
 } from '../core/domain/schema';
 import { detectDuplicates, matchSupplierForItem } from '../core/matching/matcher';
 import { parseDocxMemo } from '../core/parsers/docxParser';
+import {
+  extractInvoiceHeader,
+  isLikelyInvoiceText,
+  matchInvoiceItemToVault,
+  parseInvoiceItemsFromText,
+  type ParsedInvoiceItem,
+} from '../core/parsers/invoiceParser';
 import { type ParsedMemoItem, type ParsedMemoResult } from '../core/parsers/memoHeuristics';
 import { parsePdfMemo } from '../core/parsers/pdfParser';
 import {
@@ -43,9 +51,13 @@ interface ImportViewProps {
   onNotify: (msg: string) => void;
 }
 
-type ImportMode = 'memo' | 'upd';
+type ImportMode = 'memo' | 'invoice' | 'upd';
 
 interface UpdRowState extends ParsedUpdItem {
+  matchedItemId: string;
+}
+
+interface InvoiceRowState extends ParsedInvoiceItem {
   matchedItemId: string;
 }
 
@@ -73,6 +85,14 @@ export function ImportView({
   const [updBasis, setUpdBasis] = useState('');
   const [updRows, setUpdRows] = useState<UpdRowState[]>([]);
 
+  // Invoice (Счёт на оплату) state
+  const [invNumber, setInvNumber] = useState('');
+  const [invDate, setInvDate] = useState('');
+  const [invSeller, setInvSeller] = useState('');
+  const [invTotal, setInvTotal] = useState<string>('');
+  const [invMarkPaid, setInvMarkPaid] = useState(false);
+  const [invRows, setInvRows] = useState<InvoiceRowState[]>([]);
+
   const memoMap = useMemo(() => new Map(doc.memos.map((m) => [m.id, m])), [doc.memos]);
   const openItems = useMemo(
     () =>
@@ -93,6 +113,27 @@ export function ImportView({
     setUpdRows(
       items.map((it) => {
         const best = matchUpdItemToVault(it, hdr.sellerName, doc)[0];
+        return {
+          ...it,
+          matchedItemId: best && best.score >= 0.35 ? best.item.id : '',
+        };
+      }),
+    );
+  };
+
+  const hydrateInvoiceFromParsed = (res: ParsedMemoResult) => {
+    const combinedText = res.pages.map((p) => p.rawText).join('\n');
+    const hdr = extractInvoiceHeader(combinedText);
+    const items = parseInvoiceItemsFromText(combinedText);
+    setInvNumber(hdr.invoiceNumber);
+    setInvDate(hdr.invoiceDate ?? todayIsoDate());
+    setInvSeller(hdr.sellerName);
+    const computedSum = items.reduce((acc, it) => acc + (it.totalAmount ?? 0), 0);
+    const total = hdr.totalSum ?? (computedSum > 0 ? Math.round(computedSum * 100) / 100 : undefined);
+    setInvTotal(total !== undefined ? String(total) : '');
+    setInvRows(
+      items.map((it) => {
+        const best = matchInvoiceItemToVault(it, hdr.sellerName, doc)[0];
         return {
           ...it,
           matchedItemId: best && best.score >= 0.35 ? best.item.id : '',
@@ -165,6 +206,9 @@ export function ImportView({
         if (mode === 'upd' || isLikelyUpdText(combinedText)) {
           setMode('upd');
           hydrateUpdFromParsed(result);
+        } else if (mode === 'invoice' || isLikelyInvoiceText(combinedText)) {
+          setMode('invoice');
+          hydrateInvoiceFromParsed(result);
         }
         return;
       }
@@ -196,6 +240,8 @@ export function ImportView({
       setParsed(res);
       if (mode === 'upd') {
         hydrateUpdFromParsed(res);
+      } else if (mode === 'invoice') {
+        hydrateInvoiceFromParsed(res);
       }
       setProgress(null);
     } catch (err) {
@@ -208,6 +254,8 @@ export function ImportView({
     setMode(next);
     if (next === 'upd' && parsed && updRows.length === 0) {
       hydrateUpdFromParsed(parsed);
+    } else if (next === 'invoice' && parsed && invRows.length === 0) {
+      hydrateInvoiceFromParsed(parsed);
     }
   };
 
@@ -221,6 +269,10 @@ export function ImportView({
 
   const updateUpdRow = (idx: number, patch: Partial<UpdRowState>) => {
     setUpdRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  };
+
+  const updateInvRow = (idx: number, patch: Partial<InvoiceRowState>) => {
+    setInvRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
   };
 
   const saveParsedMemo = async () => {
@@ -358,6 +410,89 @@ export function ImportView({
     setUpdRows([]);
   };
 
+  const applyInvoice = async () => {
+    const linked = invRows.filter((r) => r.matchedItemId);
+    if (linked.length === 0) {
+      setError('Привяжите хотя бы одну строку счёта к заявке из базы.');
+      return;
+    }
+
+    const effDate = invDate || todayIsoDate();
+    const ruDate = formatRuDate(effDate);
+    const invLabel = `Счёт № ${invNumber.trim() || 'б/н'} от ${ruDate}`;
+    const sellerLower = invSeller.toLowerCase().replace(/[«»"']/g, '').trim();
+    const matchedSup = sellerLower
+      ? doc.suppliers.find((s) => {
+          const sn = s.name.toLowerCase().replace(/[«»"']/g, '').trim();
+          return sn && (sellerLower.includes(sn) || sn.includes(sellerLower));
+        })
+      : undefined;
+
+    const byItemId = new Map<string, { unitPrice?: number; totalAmount: number; qty: number }>();
+    for (const row of linked) {
+      const cur = byItemId.get(row.matchedItemId) ?? { totalAmount: 0, qty: 0 };
+      const rowTotal =
+        row.totalAmount !== undefined
+          ? row.totalAmount
+          : row.unitPrice !== undefined
+            ? Math.round(row.unitPrice * row.qty * 100) / 100
+            : 0;
+      cur.totalAmount += rowTotal;
+      cur.qty += row.qty > 0 ? row.qty : 0;
+      if (row.unitPrice !== undefined) cur.unitPrice = row.unitPrice;
+      byItemId.set(row.matchedItemId, cur);
+    }
+
+    const now = new Date().toISOString();
+    await onUpdateDoc(
+      (prev) => ({
+        ...prev,
+        items: prev.items.map((it) => {
+          const rec = byItemId.get(it.id);
+          if (!rec) return it;
+          const totalAmount =
+            rec.totalAmount > 0 ? Math.round(rec.totalAmount * 100) / 100 : it.totalAmount;
+          const unitPriceVat =
+            rec.unitPrice !== undefined
+              ? rec.unitPrice
+              : rec.qty > 0 && rec.totalAmount > 0
+                ? Math.round((rec.totalAmount / rec.qty) * 100) / 100
+                : it.unitPriceVat;
+          return {
+            ...it,
+            status: invMarkPaid ? 'paid' : 'invoiced',
+            invoiceNo: invLabel,
+            unitPriceVat,
+            totalAmount,
+            supplierId: it.supplierId || matchedSup?.id,
+            paidDate: invMarkPaid ? effDate : it.paidDate,
+            updatedAt: now,
+          };
+        }),
+      }),
+      {
+        action: 'INVOICE_IMPORTED',
+        entityType: 'invoice',
+        entityId: invNumber.trim() || 'invoice',
+        summary: `Проведён ${invLabel}: позиций ${byItemId.size}${invMarkPaid ? ' (оплачен)' : ''}`,
+      },
+      { immediate: true },
+    );
+
+    onNotify(
+      `Счёт проведён (${invLabel}): ${byItemId.size} поз. → ${invMarkPaid ? 'Оплачено' : 'Счёт получен'}`,
+    );
+    setParsed(null);
+    setRawFileBytes(null);
+    setInvRows([]);
+    setInvMarkPaid(false);
+  };
+
+  const parsedInvSum = invRows.reduce((acc, r) => acc + (r.totalAmount ?? 0), 0);
+  const invSumNum = Number(invTotal.replace(/\s+/g, '').replace(',', '.')) || parsedInvSum;
+  const invExceedsLimit =
+    mode === 'invoice' && invSumNum > 0 && invSumNum > doc.limits.monthlyLimitRub;
+
   const duplicates = parsed && mode === 'memo'
     ? detectDuplicates(parsed.memoNumber, parsed.items, doc.memos, doc.items)
     : [];
@@ -379,6 +514,15 @@ export function ImportView({
             <button
               type="button"
               role="tab"
+              aria-selected={mode === 'invoice'}
+              className={`pill-tab ${mode === 'invoice' ? 'active' : ''}`}
+              onClick={() => switchMode('invoice')}
+            >
+              <Receipt size={14} /> Счёт на оплату
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={mode === 'upd'}
               className={`pill-tab ${mode === 'upd' ? 'active' : ''}`}
               onClick={() => switchMode('upd')}
@@ -389,7 +533,9 @@ export function ImportView({
           <span className="muted" style={{ fontSize: 12 }}>
             {mode === 'upd'
               ? 'Загрузите скан или PDF УПД — позиции сами сопоставятся с открытыми заявками'
-              : 'Загрузите СЗ (PDF/DOCX) или книгу Excel (.xlsx)'}
+              : mode === 'invoice'
+                ? 'Загрузите PDF или скан счёта — цены, суммы и статус подтянутся к заявкам'
+                : 'Загрузите СЗ (PDF/DOCX) или книгу Excel (.xlsx)'}
           </span>
         </div>
 
@@ -404,13 +550,17 @@ export function ImportView({
         >
           {mode === 'upd' ? (
             <FileCheck2 size={32} color="var(--success)" />
+          ) : mode === 'invoice' ? (
+            <Receipt size={32} color="var(--warn)" />
           ) : (
             <FileUp size={32} color="var(--accent)" />
           )}
           <div style={{ fontWeight: 700, fontSize: 15 }}>
             {mode === 'upd'
               ? 'Перетащите PDF или скан УПД для автоматического проведения прихода'
-              : 'Перетащите PDF-заявку (цифровую или скан), DOCX или книгу Excel (.xlsx)'}
+              : mode === 'invoice'
+                ? 'Перетащите PDF или скан счёта на оплату для разбора и привязки к заявкам'
+                : 'Перетащите PDF-заявку (цифровую или скан), DOCX или книгу Excel (.xlsx)'}
           </div>
           <div className="muted" style={{ fontSize: 12.5, maxWidth: 620 }}>
             100% локальная обработка в браузере (pdfjs-dist + оффлайн OCR rus+eng).
@@ -418,10 +568,15 @@ export function ImportView({
           </div>
           <div className="toolbar" style={{ marginTop: 6 }}>
             <label className="btn btn-primary" style={{ cursor: 'pointer' }}>
-              <FileUp size={15} /> {mode === 'upd' ? 'Выбрать PDF УПД' : 'Выбрать PDF / DOCX'}
+              <FileUp size={15} />{' '}
+              {mode === 'upd'
+                ? 'Выбрать PDF УПД'
+                : mode === 'invoice'
+                  ? 'Выбрать PDF счёта'
+                  : 'Выбрать PDF / DOCX'}
               <input
                 type="file"
-                accept={mode === 'upd' ? '.pdf' : '.pdf,.docx'}
+                accept={mode === 'upd' || mode === 'invoice' ? '.pdf' : '.pdf,.docx'}
                 style={{ display: 'none' }}
                 onChange={(e) => {
                   const f = e.target.files?.[0];
@@ -675,6 +830,222 @@ export function ImportView({
                 }
               >
                 <Plus size={14} /> Добавить строку УПД
+              </button>
+            </div>
+          ) : mode === 'invoice' ? (
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="card-title">
+                <span>Счёт на оплату</span>
+                <button className="btn btn-primary btn-sm" onClick={() => void applyInvoice()}>
+                  <CheckCircle2 size={14} /> Провести счёт
+                </button>
+              </div>
+
+              <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
+                <div className="field">
+                  <label className="field-label">№ счёта</label>
+                  <input
+                    className="input"
+                    value={invNumber}
+                    onChange={(e) => setInvNumber(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label className="field-label">Дата счёта</label>
+                  <input
+                    className="input"
+                    type="date"
+                    value={invDate}
+                    onChange={(e) => setInvDate(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="grid-2" style={{ gridTemplateColumns: '1fr 1fr' }}>
+                <div className="field">
+                  <label className="field-label">Поставщик</label>
+                  <input
+                    className="input"
+                    value={invSeller}
+                    onChange={(e) => setInvSeller(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label className="field-label">Итого по счёту, ₽</label>
+                  <input
+                    className="input num"
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={invTotal}
+                    onChange={(e) => setInvTotal(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {invExceedsLimit && (
+                <div className="alert alert-warn" style={{ fontSize: 12.2 }}>
+                  <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                  <span>
+                    Сумма счёта ({invSumNum.toLocaleString('ru-RU')} ₽) превышает месячный лимит (
+                    {doc.limits.monthlyLimitRub.toLocaleString('ru-RU')} ₽). Проверьте в разделе
+                    «Лимит и спец.».
+                  </span>
+                </div>
+              )}
+
+              <label className="row-inline" style={{ fontSize: 12.5 }}>
+                <input
+                  type="checkbox"
+                  checked={invMarkPaid}
+                  onChange={(e) => setInvMarkPaid(e.target.checked)}
+                />
+                <span>Сразу отметить оплаченным</span>
+              </label>
+
+              {invRows.length === 0 && (
+                <div className="alert alert-warn" style={{ fontSize: 12.2 }}>
+                  <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                  <span>
+                    Строки счёта не распознались автоматически — попробуйте повернуть скан (
+                    <strong>+90°</strong> / <strong>180°</strong>) слева или добавьте позиции
+                    вручную ниже.
+                  </span>
+                </div>
+              )}
+
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Товар в счёте</th>
+                      <th style={{ width: 64 }}>Кол-во</th>
+                      <th style={{ width: 82 }}>Цена, ₽</th>
+                      <th style={{ width: 88 }}>Сумма, ₽</th>
+                      <th style={{ width: 220 }}>Связать с заявкой</th>
+                      <th style={{ width: 32 }} />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {invRows.map((row, idx) => (
+                      <tr key={idx}>
+                        <td>
+                          <input
+                            className="input"
+                            style={{ padding: '4px 6px', fontSize: 12 }}
+                            value={row.name}
+                            onChange={(e) => updateInvRow(idx, { name: e.target.value })}
+                          />
+                          <input
+                            className="input"
+                            style={{ padding: '2px 6px', fontSize: 11, marginTop: 3 }}
+                            placeholder="Размер"
+                            value={row.size ?? ''}
+                            onChange={(e) => updateInvRow(idx, { size: e.target.value })}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            className="input num"
+                            type="number"
+                            min="0.01"
+                            step="any"
+                            style={{ padding: '4px 6px', fontSize: 12 }}
+                            value={row.qty}
+                            onChange={(e) => {
+                              const nextQty = Number(e.target.value) || 0;
+                              updateInvRow(idx, {
+                                qty: nextQty,
+                                totalAmount:
+                                  row.unitPrice !== undefined
+                                    ? Math.round(row.unitPrice * nextQty * 100) / 100
+                                    : row.totalAmount,
+                              });
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            className="input num"
+                            type="number"
+                            min="0"
+                            step="any"
+                            style={{ padding: '4px 6px', fontSize: 12 }}
+                            value={row.unitPrice ?? ''}
+                            onChange={(e) => {
+                              const nextPrice =
+                                e.target.value === '' ? undefined : Number(e.target.value);
+                              updateInvRow(idx, {
+                                unitPrice: nextPrice,
+                                totalAmount:
+                                  nextPrice !== undefined
+                                    ? Math.round(nextPrice * row.qty * 100) / 100
+                                    : row.totalAmount,
+                              });
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            className="input num"
+                            type="number"
+                            min="0"
+                            step="any"
+                            style={{ padding: '4px 6px', fontSize: 12 }}
+                            value={row.totalAmount ?? ''}
+                            onChange={(e) =>
+                              updateInvRow(idx, {
+                                totalAmount:
+                                  e.target.value === '' ? undefined : Number(e.target.value),
+                              })
+                            }
+                          />
+                        </td>
+                        <td>
+                          <select
+                            className="select"
+                            style={{ padding: '4px 6px', fontSize: 11.5 }}
+                            value={row.matchedItemId}
+                            onChange={(e) => updateInvRow(idx, { matchedItemId: e.target.value })}
+                          >
+                            <option value="">— Пропустить —</option>
+                            {openItems.map((it) => {
+                              const m = memoMap.get(it.memoId);
+                              return (
+                                <option key={it.id} value={it.id}>
+                                  {m?.number ?? 'б/н'} · {it.name.slice(0, 28)}
+                                  {it.size ? ` (р.${it.size})` : ''} · {it.qty} {it.unit}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </td>
+                        <td>
+                          <button
+                            className="btn btn-sm"
+                            style={{ padding: '3px 5px', color: 'var(--danger)' }}
+                            onClick={() => setInvRows((prev) => prev.filter((_, i) => i !== idx))}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <button
+                className="btn btn-sm"
+                style={{ alignSelf: 'flex-start' }}
+                onClick={() =>
+                  setInvRows((prev) => [
+                    ...prev,
+                    { name: '', size: '', unit: 'шт.', qty: 1, matchedItemId: '' },
+                  ])
+                }
+              >
+                <Plus size={14} /> Добавить строку счёта
               </button>
             </div>
           ) : (

@@ -1,0 +1,290 @@
+import { isLikelyUpdText, matchUpdItemToVault, type ParsedUpdItem, type UpdMatchCandidate } from './updParser';
+import type { VaultDocument } from '../domain/schema';
+
+export interface ParsedInvoiceItem {
+  lineNo?: number;
+  article?: string;
+  name: string;
+  size?: string;
+  unit: string;
+  qty: number;
+  unitPrice?: number;
+  totalAmount?: number;
+}
+
+export interface ParsedInvoiceResult {
+  invoiceNumber: string;
+  invoiceDate?: string; // YYYY-MM-DD
+  sellerName: string;
+  totalSum?: number;
+  vatSum?: number;
+  items: ParsedInvoiceItem[];
+  rawText: string;
+}
+
+const RU_MONTHS: Record<string, string> = {
+  января: '01',
+  февраля: '02',
+  марта: '03',
+  апреля: '04',
+  мая: '05',
+  июня: '06',
+  июля: '07',
+  августа: '08',
+  сентября: '09',
+  октября: '10',
+  ноября: '11',
+  декабря: '12',
+};
+
+function parseRuNumber(raw?: string): number | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/\s+/g, '').replace(/,/g, '.');
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : undefined;
+}
+
+function parseRuDateText(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const s = raw.trim();
+  const numMatch = /(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*(20\d{2})/.exec(s);
+  if (numMatch) {
+    const d = numMatch[1].padStart(2, '0');
+    const m = numMatch[2].padStart(2, '0');
+    return `${numMatch[3]}-${m}-${d}`;
+  }
+  const wordMatch = /(\d{1,2})\s+([а-яё]+)\s+(20\d{2})/i.exec(s);
+  if (wordMatch) {
+    const m = RU_MONTHS[wordMatch[2].toLowerCase()];
+    if (m) {
+      return `${wordMatch[3]}-${m}-${wordMatch[1].padStart(2, '0')}`;
+    }
+  }
+  return undefined;
+}
+
+function normalizeUnit(raw: string): string {
+  const u = raw.toLowerCase().replace(/\.$/, '').trim();
+  if (u === 'пара' || u === 'пар' || u === 'пар.') return 'пар';
+  if (u === 'шт') return 'шт.';
+  if (u === 'уп' || u === 'упак') return 'уп.';
+  if (u === 'компл' || u === 'комп') return 'компл.';
+  if (u === 'наб') return 'наб.';
+  return u;
+}
+
+function extractSizeFromName(rawName: string): { cleanName: string; size?: string } {
+  const рMatch = /(?:^|\s|\()(?:р\.?|разм\.?|размер)\s*([0-9]{1,2}(?:\s*-\s*[0-9]{1,2})?(?:\s*\/\s*[0-9]{3}\s*-\s*[0-9]{3})?|[XSML]{1,4})\s*\)?/i.exec(rawName);
+  if (рMatch) {
+    const clean = (rawName.slice(0, рMatch.index) + ' ' + rawName.slice(рMatch.index + рMatch[0].length))
+      .replace(/\(\s*\)/g, '')
+      .replace(/[,;\s]+$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return { cleanName: clean, size: рMatch[1].replace(/\s+/g, '').toUpperCase() };
+  }
+  const sizeTail = /\s*\((\d{1,2}(?:-\d{2})?)(?:\s*\/\s*(\d{3}-\d{3}))?\)\s*$/.exec(rawName);
+  if (sizeTail) {
+    const size = sizeTail[2] ? `${sizeTail[1]}/${sizeTail[2]}` : sizeTail[1];
+    return { cleanName: rawName.slice(0, sizeTail.index).trim(), size };
+  }
+  const parenSize = /\(\s*(\d{2}-\d{2}\s*\/\s*\d{3}-\d{3})\s*\)/.exec(rawName);
+  if (parenSize) {
+    return {
+      cleanName: rawName.replace(parenSize[0], '').replace(/\s+/g, ' ').trim(),
+      size: parenSize[1].replace(/\s+/g, ''),
+    };
+  }
+  return { cleanName: rawName.trim() };
+}
+
+/**
+ * Detects whether OCR/PDF text likely belongs to a Russian payment invoice (Счёт на оплату).
+ * Returns false if the document looks like a УПД to avoid misclassification.
+ */
+export function isLikelyInvoiceText(text: string): boolean {
+  if (isLikelyUpdText(text)) return false;
+  const lower = text.toLowerCase();
+  let score = 0;
+  if (/сч[её]т\s+на\s+оплату/.test(lower)) score += 3;
+  else if (/сч[её]т\s*№/.test(lower)) score += 2;
+  if (/итого\s+к\s+оплате|всего\s+к\s+оплате|всего\s+наименований/.test(lower)) score += 2;
+  if (/образец\s+заполнения\s+плат[её]жного\s+поручения/.test(lower)) score += 2;
+  if (/поставщик\s*:|получатель\s*:/.test(lower)) score += 1;
+  if (/бик|р\/сч|к\/сч|сч\.\s*№/.test(lower)) score += 1;
+  if (/в\s+том\s+числе\s+ндс|без\s+налога\s*\(ндс\)|ндс\s*\d+%/.test(lower)) score += 1;
+  return score >= 3;
+}
+
+/** Extracts header metadata (number, date, seller, total sum, VAT sum) from a Russian invoice. */
+export function extractInvoiceHeader(text: string): Omit<ParsedInvoiceResult, 'items' | 'rawText'> {
+  const clean = text.replace(/\r/g, '');
+
+  let invoiceNumber = '';
+  let invoiceDate: string | undefined;
+
+  const titleMatch =
+    /Сч[её]т(?:\s+на\s+оплату)?\s*№\s*([A-Za-zА-ЯЁа-яё0-9\-/]+)\s+от\s+(\d{1,2}\s*(?:[а-яё]+|\.\s*\d{1,2}\s*\.)\s*20\d{2})/i.exec(
+      clean,
+    );
+  if (titleMatch) {
+    invoiceNumber = titleMatch[1].trim();
+    invoiceDate = parseRuDateText(titleMatch[2]);
+  }
+  if (!invoiceNumber) {
+    const numOnly = /Сч[её]т(?:\s+на\s+оплату)?\s*№\s*([A-Za-zА-ЯЁа-яё0-9\-/]+)/i.exec(clean);
+    if (numOnly) invoiceNumber = numOnly[1].trim();
+  }
+  if (!invoiceDate) {
+    const anyDate =
+      /(\d{1,2}\s+(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\s+20\d{2})/i.exec(
+        clean,
+      ) || /(\d{1,2}\.\d{1,2}\.20\d{2})/.exec(clean);
+    if (anyDate) invoiceDate = parseRuDateText(anyDate[1]);
+  }
+
+  let sellerName = '';
+  const sellerMatch =
+    /(?:Поставщик|Продавец)(?:\s*\(Исполнитель\))?\s*:?\s*([^\n]+?)(?:,\s*ИНН|\s+ИНН|\n|$)/i.exec(clean);
+  if (sellerMatch) {
+    sellerName = sellerMatch[1].replace(/\s+/g, ' ').trim().replace(/[,;]+$/, '');
+  }
+  if (!sellerName) {
+    const recMatch = /Получатель\s*:?\s*([^\n]+?)(?:,\s*ИНН|\s+ИНН|\n|$)/i.exec(clean);
+    if (recMatch) {
+      sellerName = recMatch[1].replace(/\s+/g, ' ').trim().replace(/[,;]+$/, '');
+    }
+  }
+
+  let totalSum: number | undefined;
+  const totalPatterns = [
+    /(?:Всего|Итого)\s+к\s+оплате\s*:?\s*([\d\s]{1,12}[.,]\d{2})/i,
+    /Всего\s+наименований\s+\d+\s*,?\s*на\s+сумму\s+([\d\s]{1,12}[.,]\d{2})/i,
+    /^Итого\s*:?\s*([\d\s]{1,12}[.,]\d{2})\s*$/im,
+  ];
+  for (const pat of totalPatterns) {
+    const m = pat.exec(clean);
+    if (m) {
+      const val = parseRuNumber(m[1]);
+      if (val !== undefined && val > 0) {
+        totalSum = val;
+        break;
+      }
+    }
+  }
+
+  let vatSum: number | undefined;
+  const vatMatch = /(?:В\s+том\s+числе\s+НДС|Сумма\s+НДС)(?:\s*\d+%)?\s*:?\s*([\d\s]{1,12}[.,]\d{2})/i.exec(clean);
+  if (vatMatch) {
+    vatSum = parseRuNumber(vatMatch[1]);
+  }
+
+  return {
+    invoiceNumber: invoiceNumber || 'б/н',
+    invoiceDate,
+    sellerName,
+    totalSum,
+    vatSum,
+  };
+}
+
+/**
+ * Parses standard Russian 1C / supplier invoice table rows:
+ * `№ [Артикул] Наименование Кол-во Ед. Цена Сумма`
+ */
+export function parseInvoiceItemsFromText(text: string): ParsedInvoiceItem[] {
+  const lines = text
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+
+  const items: ParsedInvoiceItem[] = [];
+  const skipRe =
+    /^(?:итого|всего\s+к\s+оплате|всего\s+наименований|в\s+том\s+числе\s+ндс|без\s+налога|оплата\s+данного\s+сч[её]та|внимание|руководитель|бухгалтер)/i;
+  const tailRe =
+    /\s+(\d+(?:[\s\u00a0]\d{3})*(?:[.,]\d{1,3})?)\s+(пар\.?|пара|шт\.?|уп\.?|упак\.?|компл\.?|комп\.?|наб\.?|мл|кг|л)\s+([\d\s]{1,12}[.,]\d{2})\s+([\d\s]{1,14}[.,]\d{2})\s*$/i;
+  const altTailRe =
+    /\s+(пар\.?|пара|шт\.?|уп\.?|упак\.?|компл\.?|комп\.?|наб\.?|мл|кг|л)\s+(\d+(?:[\s\u00a0]\d{3})*(?:[.,]\d{1,3})?)\s+([\d\s]{1,12}[.,]\d{2})\s+([\d\s]{1,14}[.,]\d{2})\s*$/i;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (skipRe.test(line)) continue;
+    if (/товары\s*\(работы,\s*услуги\)/i.test(line)) continue;
+
+    let before = '';
+    let qty: number | undefined;
+    let unit = 'шт.';
+    let unitPrice: number | undefined;
+    let totalAmount: number | undefined;
+
+    const m1 = tailRe.exec(line);
+    if (m1) {
+      before = line.slice(0, m1.index).trim();
+      qty = parseRuNumber(m1[1]);
+      unit = normalizeUnit(m1[2]);
+      unitPrice = parseRuNumber(m1[3]);
+      totalAmount = parseRuNumber(m1[4]);
+    } else {
+      const m2 = altTailRe.exec(line);
+      if (!m2) continue;
+      before = line.slice(0, m2.index).trim();
+      unit = normalizeUnit(m2[1]);
+      qty = parseRuNumber(m2[2]);
+      unitPrice = parseRuNumber(m2[3]);
+      totalAmount = parseRuNumber(m2[4]);
+    }
+
+    if (!qty || qty <= 0) continue;
+
+    let lineNo: number | undefined;
+    const noMatch = /^(\d{1,3})[.)]?\s+(.+)$/.exec(before);
+    let rawDesc = before;
+    if (noMatch) {
+      lineNo = Number(noMatch[1]);
+      rawDesc = noMatch[2].trim();
+    } else if ((!rawDesc || rawDesc.length < 4) && i > 0) {
+      rawDesc = lines[i - 1].replace(/^\d{1,3}[.)]?\s+/, '').trim();
+    }
+
+    // Optional leading SKU / article code (e.g. "ART-102 Перчатки...", "ПЕР354 Перчатки...")
+    let article: string | undefined;
+    const artMatch = /^([A-Za-zА-ЯЁа-яё]{1,5}[\-_]?[0-9][0-9A-Za-zА-ЯЁа-яё\-./]{1,18})\s+(.+)$/.exec(rawDesc);
+    if (artMatch && artMatch[2].length >= 4) {
+      article = artMatch[1].trim();
+      rawDesc = artMatch[2].trim();
+    }
+
+    rawDesc = rawDesc.replace(/\s*[—–\-|]\s*$/, '').trim();
+    if (!rawDesc || rawDesc.length < 3) continue;
+
+    const { cleanName, size } = extractSizeFromName(rawDesc);
+    items.push({
+      lineNo: lineNo ?? items.length + 1,
+      article,
+      name: cleanName,
+      size,
+      unit,
+      qty,
+      unitPrice,
+      totalAmount:
+        totalAmount !== undefined
+          ? totalAmount
+          : unitPrice !== undefined
+            ? Math.round(unitPrice * qty * 100) / 100
+            : undefined,
+    });
+  }
+
+  return items;
+}
+
+/** Reuses the УПД fuzzy matcher to link invoice rows to open vault requests. */
+export function matchInvoiceItemToVault(
+  invoiceItem: ParsedInvoiceItem,
+  sellerName: string,
+  doc: VaultDocument,
+): UpdMatchCandidate[] {
+  const asUpd: ParsedUpdItem = { ...invoiceItem };
+  return matchUpdItemToVault(asUpd, sellerName, doc);
+}
