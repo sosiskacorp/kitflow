@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import {
   formatRuDate,
+  roundMoney,
   STATUS_META,
   type LineItem,
   type VaultDocument,
@@ -94,6 +95,7 @@ export function JournalView({ doc, onUpdateDoc }: JournalViewProps) {
               <th style={{ textAlign: 'right' }}>План</th>
               <th style={{ width: 78 }}>Принято</th>
               <th>Поставщик</th>
+              <th style={{ width: 105 }}>Цена с НДС, ₽</th>
               <th style={{ width: 115 }}>Сумма, ₽</th>
               <th style={{ width: 165 }}>Счёт</th>
               <th style={{ width: 150 }}>Договор / спец.</th>
@@ -158,14 +160,36 @@ export function JournalView({ doc, onUpdateDoc }: JournalViewProps) {
                       className="input num pii"
                       type="number"
                       min="0"
-                      step="any"
+                      step="0.01"
+                      placeholder="0.00"
+                      style={{ padding: '4px 6px', fontSize: 12 }}
+                      value={it.unitPriceVat ?? ''}
+                      onChange={(e) => {
+                        const price = e.target.value === '' ? undefined : roundMoney(Number(e.target.value));
+                        void patchItem(it.id, {
+                          unitPriceVat: price,
+                          totalAmount: price !== undefined ? roundMoney(price * it.qty) : it.totalAmount,
+                        });
+                      }}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      className="input num pii"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="0.00"
                       style={{ padding: '4px 6px', fontSize: 12 }}
                       value={it.totalAmount ?? ''}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const sum = e.target.value === '' ? undefined : roundMoney(Number(e.target.value));
                         void patchItem(it.id, {
-                          totalAmount: e.target.value === '' ? undefined : Number(e.target.value),
-                        })
-                      }
+                          totalAmount: sum,
+                          unitPriceVat:
+                            sum !== undefined && it.qty > 0 ? roundMoney(sum / it.qty) : it.unitPriceVat,
+                        });
+                      }}
                     />
                   </td>
                   <td>

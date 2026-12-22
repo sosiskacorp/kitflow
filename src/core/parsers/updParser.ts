@@ -1,5 +1,5 @@
 import { normalizeProductName } from '../domain/productCards';
-import type { LineItem, VaultDocument } from '../domain/schema';
+import { roundMoney, type LineItem, type VaultDocument } from '../domain/schema';
 
 export interface ParsedUpdItem {
   lineNo?: number;
@@ -54,7 +54,7 @@ const OPEN_STATUSES = new Set([
 ]);
 
 const ITEM_NOUNS_RE =
-  /\b(перчатки|перчаток|халат|костюм|куртка|ботинки|полуботинки|жилет|комбинезон|футболка|кепка|сапоги|очки|каска|крем|паста|мыло|респиратор|беруши|наушники|средство)\b/i;
+  /\b(перчатки|перчаток|халат|ха\s+(?:женск|мужск|рабоч)|костюм|куртка|ботинки|полуботинки|жилет|комбинезон|футболка|кепка|сапоги|очки|каска|крем|паста|мыло|респиратор|беруши|наушники|средство)\b/i;
 
 function parseRuNumber(raw?: string): number | undefined {
   if (!raw) return undefined;
@@ -91,7 +91,6 @@ function cleanOcrLine(raw: string): string {
 
 function cleanSellerName(raw: string): string {
   let s = raw.replace(/\s+/g, ' ').trim();
-  // Fix common OCR garbage prefixes (including low-9 quote U+201A) before company type
   s = s.replace(/^[\u201a\u201e,.\s'"`]+/, '');
   s = s.replace(/^(?:090|000|ооо|o0o|0о0|oоo)\b/i, 'ООО');
   s = s.replace(/\s*\(\d[а-я]?\)\s*$/i, '').trim();
@@ -118,7 +117,6 @@ export function extractUpdHeader(text: string): Omit<ParsedUpdResult, 'items' | 
   let updNumber = '';
   let updDate: string | undefined;
 
-  // Accept OCR variants of "от" -> "or" / "ст"
   const sfMatch =
     /(?:Счет-фактура|Счёт-фактура|передаточный\s+документ)\s*№\s*([A-Za-zА-ЯЁа-яё0-9\-/]+)\s*(?:—|-)?\s*(?:от|or|ст)\s+([^\n(]+)/i.exec(
       clean,
@@ -128,7 +126,6 @@ export function extractUpdHeader(text: string): Omit<ParsedUpdResult, 'items' | 
     updDate = parseRuDateText(sfMatch[2]);
   }
 
-  // Fallback: "Документ об отгрузке: Универсальный передаточный документ, № ... от ..."
   if (!updNumber) {
     const docShipMatch =
       /Документ\s+об\s+отгрузке[:\s]+Универсальный\s+передаточный\s+документ,?\s*№\s*([A-Za-zА-ЯЁа-яё0-9\-/]+)\s*(?:—|-)?\s*(?:от|or|ст)\s+([^\n(]+)/i.exec(
@@ -174,7 +171,8 @@ export function extractUpdHeader(text: string): Omit<ParsedUpdResult, 'items' | 
   let totalSum: number | undefined;
   const totalMatch = /Всего\s+к\s+оплате[^\n]*?([\d\s]{1,12}[.,]\d{2})\s*$/im.exec(clean);
   if (totalMatch) {
-    totalSum = parseRuNumber(totalMatch[1]);
+    const parsed = parseRuNumber(totalMatch[1]);
+    if (parsed !== undefined) totalSum = roundMoney(parsed);
   }
 
   return {
@@ -190,20 +188,21 @@ function fixOcrSizeNoise(raw: string): string {
   return raw
     .replace(/[«»"'`]/g, '')
     .replace(/@4-46/g, '44-46')
+    .replace(/6062/g, '60-62')
     .replace(/пто-?176/gi, '170-176')
     .replace(/152-?188/g, '182-188')
     .replace(/12-?188/g, '182-188')
     .replace(/(\d{2}-\d{2})\s*[)\]]?\s*[/уy)\]]\s*(\d{3}-\d{3})/gi, '$1/$2')
     .replace(/(\d{2}-\d{2})\s*[)\]]?\s*[/уy)\]]\s*(\d{2}-\d{3})/gi, '$1/$2')
+    .replace(/(\d{2}-\d{2})\s*[)\]]?\s*(170-176|182-188|158-164|194-200)/g, '$1/$2')
     .replace(/\s+/g, '')
     .replace(/^[(\[]+/, '')
     .replace(/[)\]]+$/, '');
 }
 
 function extractSizeFromName(rawName: string): { cleanName: string; size?: string } {
-    // Garment double size: e.g. "(44-46)/170-176", "(44-46у170-176)", "(@4-46)170-176)", "48-50/пто-176"
   const garmentRe =
-    /\(?\s*[@\d]{1,2}\s*-\s*\d{2}\s*\)?\s*[/уy)\]]?\s*(?:170|182|158|194|пто|152|12)\s*-?\s*(?:164|176|188|200)\s*\)?/i;
+    /\(?\s*[@\d]{1,2}\s*-?\s*\d{2}\s*\)?\s*[/уy)\]]?\s*(?:170|182|158|194|пто|152|12)\s*-?\s*(?:164|176|188|200)\s*\)?/i;
   const gMatch = garmentRe.exec(rawName);
   if (gMatch) {
     const fixed = fixOcrSizeNoise(gMatch[0]);
@@ -215,14 +214,12 @@ function extractSizeFromName(rawName: string): { cleanName: string; size?: strin
     };
   }
 
-  // Trailing single/range size in parens: "(8)", "(9)", "(10)", "(48-50)/170-176"
   const sizeTail = /\s*\((\d{1,2}(?:-\d{2})?)\)(?:\s*\/\s*(\d{3}-\d{3}))?\s*$/.exec(rawName);
   if (sizeTail) {
     const size = sizeTail[2] ? `${sizeTail[1]}/${sizeTail[2]}` : sizeTail[1];
     return { cleanName: rawName.slice(0, sizeTail.index).trim(), size };
   }
 
-  // Any explicit glove size "(8)" / "(9)" / "(10)" / "(11)" anywhere in continuation text
   const gloveSize = /\(\s*(7|8|9|10|11|12)\s*\)/.exec(rawName);
   if (gloveSize) {
     return {
@@ -251,36 +248,50 @@ function normalizeOcrModelCode(raw?: string): string {
     .replace(/сg-/g, 'cg-')
     .replace(/^[rR][eE]-/i, 'аб-')
     .replace(/^[аА][еЕ]-/i, 'аб-')
-    .replace(/^[аА][bB]-/i, 'аб-');
+    .replace(/^[аА][bB]-/i, 'аб-')
+    .replace(/^[aA]5-/i, 'аб-');
 }
 
 function normalizeOcrWords(raw: string): string {
   return raw
     .toLowerCase()
-    .replace(/xanar|хаnar|xanat|\bxana\b/g, 'халат')
+    .replace(/xanar|хаnar|xanat|\bxana\b|\bха(?=\s+(?:женск|мужск|рабоч))/g, 'халат')
     .replace(/диггональ|диаггональ|waronians/g, 'диагональ')
     .replace(/нтрил/g, 'нитрил')
     .replace(/[оo]6-(\d{3})/g, 'dg-$1')
     .replace(/06-(\d{3})/g, 'dg-$1')
     .replace(/сg-(\d{3})/g, 'cg-$1')
     .replace(/re-(\d{5,})/g, 'аб-$1')
-    .replace(/ае-(\d{5,})/g, 'аб-$1');
+    .replace(/ае-(\d{5,})/g, 'аб-$1')
+    .replace(/ab-(\d{5,})/g, 'аб-$1')
+    .replace(/a5-(\d{5,})/g, 'аб-$1');
 }
 
 function inferDefaultUnit(name: string): string {
   return /перчат/i.test(name) ? 'пар' : 'шт.';
 }
 
+/** Extracts monetary values (strictly 2 decimals), ignoring tiny thickness specs like 0.08/0.12. */
 function extractMoneyValues(line: string): number[] {
   const out: number[] = [];
-  for (const m of line.matchAll(/\b(\d{1,3}(?:[\s\u00a0]\d{3})*[.,]\d{2}|\d{1,6}[.,]\d{2})\b/g)) {
+  for (const m of line.matchAll(/(?<!\d)(\d{1,3}(?:[\s\u00a0]\d{3})*[.,]\d{2}|\d{1,6}[.,]\d{2})(?!\d)/g)) {
     const val = parseRuNumber(m[1]);
-    if (val !== undefined && val > 0 && val < 10_000_000) {
-      // Skip common OCR VAT rates / tiny thicknesses when mixed with totals
-      out.push(val);
+    if (val !== undefined && val >= 1 && val < 10_000_000) {
+      out.push(roundMoney(val));
     }
   }
   return out;
+}
+
+/** Detects 6-digit OCR totals where the decimal separator vanished (e.g. "705000" -> 7050.00). */
+function extractCollapsedTotal(line: string): number | undefined {
+  const m = /(?:без|акциза|22%|20%|10%|\d[.,]\d{2})\s+(?:[^\d]{0,12}\s+)?(\d{4,6})00\b/i.exec(line);
+  if (!m) return undefined;
+  const val = Number(m[1]);
+  if (Number.isFinite(val) && val >= 100 && val < 1_000_000) {
+    return roundMoney(val);
+  }
+  return undefined;
 }
 
 function parseTier1CleanOkei(lines: string[]): ParsedUpdItem[] {
@@ -299,7 +310,7 @@ function parseTier1CleanOkei(lines: string[]): ParsedUpdItem[] {
     const rawUnit = unitMatch[2].toLowerCase().replace(/\.$/, '');
     const unit = rawUnit === 'пара' || rawUnit === 'пар' ? 'пар' : rawUnit === 'шт' ? 'шт.' : rawUnit;
     const qty = parseRuNumber(unitMatch[3]) ?? 1;
-    const unitPrice = parseRuNumber(unitMatch[4]);
+    const rawPrice = parseRuNumber(unitMatch[4]);
 
     const tail = line.slice(unitMatch.index + unitMatch[0].length - (unitMatch[5]?.length ?? 0));
     const moneyMatches = [...tail.matchAll(/([\d\s]{1,12}[.,]\d{2})/g)]
@@ -307,10 +318,17 @@ function parseTier1CleanOkei(lines: string[]): ParsedUpdItem[] {
       .filter((v): v is number => v !== undefined && v > 0);
     let totalAmount: number | undefined;
     if (moneyMatches.length > 0) {
-      totalAmount = Math.max(...moneyMatches);
-    } else if (unitPrice !== undefined) {
-      totalAmount = Math.round(unitPrice * qty * 100) / 100;
+      totalAmount = roundMoney(Math.max(...moneyMatches));
+    } else if (rawPrice !== undefined) {
+      totalAmount = roundMoney(rawPrice * qty);
     }
+
+    const unitPrice =
+      totalAmount !== undefined && qty > 0
+        ? roundMoney(totalAmount / qty)
+        : rawPrice !== undefined
+          ? roundMoney(rawPrice)
+          : undefined;
 
     let rawDesc = before.replace(/^\d+\s+/, '').trim();
     let article: string | undefined;
@@ -340,38 +358,52 @@ function parseTier1CleanOkei(lines: string[]): ParsedUpdItem[] {
   return items;
 }
 
+function isHeaderNoiseLine(line: string): boolean {
+  return /прослеживаемости|наименование\s+товара|код\s+вида\s+товара|е\s*д\s*и\s*н\s*и\s*ц\s*а|регистрационный\s+номер\s+декларации|выполненных\s+работ|имущественного\s+права|счет-фактура|универсальный\s+передаточный|покупатель|продавец|грузоотправитель|грузополучатель|налоговая\s+ставка|документ\s+об\s+отгрузке/i.test(
+    line,
+  );
+}
+
 function isBlockStartLine(line: string): boolean {
+  if (isHeaderNoiseLine(line)) return false;
+
   const hasNumbers =
-    /\b\d+[.,]\d{2,3}\b/.test(line) || /\b(?:715|775|796|758|79%|76)\b/.test(line) || /\b\d{1,4}\s*000\b/.test(line);
+    /\b\d+[.,]\d{2,3}\b/.test(line) ||
+    /\b(?:715|775|796|756|758|79%|76)\b/.test(line) ||
+    /\b\d{1,4}\s*000\b/.test(line);
   if (!hasNumbers) return false;
 
   const startsWithSku =
-    /^(?:[A-Za-zА-ЯЁа-яё]{2,5}[-\s]?\d{3,}[A-Za-zА-ЯЁа-яё0-9\-°]*)\s+/.test(line);
-  const startsWithItemNoun = ITEM_NOUNS_RE.test(line.slice(0, 65));
+    /^(?:[A-Za-zА-ЯЁа-яё][A-Za-zА-ЯЁа-яё0-9]{1,4}[-\s]?\d{3,}[A-Za-zА-ЯЁа-яё0-9\-°]*)\s+/.test(line);
+  const startsWithItemNoun = ITEM_NOUNS_RE.test(line.slice(0, 70));
   return startsWithSku || startsWithItemNoun;
 }
 
 function isTableEndLine(line: string): boolean {
-  return /^(?:всего\s+к\s+оплате|документ\s+составлен|руководитель|главный\s+бухгалтер|товар\s*\(груз\)\s*передал)/i.test(
+  return /^(?:всего\s+к\s+оплате|документ\s+составлен|руководитель\s+организации|главный\s+бухгалтер|товар\s*\(груз\)\s*передал|основание\s+передачи)/i.test(
     line,
   );
 }
 
 /**
- * Tier 2 multi-line OCR block parser for noisy scanned Russian УПД tables
- * where borders turn into `[`/`]`/`|`, OKEI codes mutate (`715`->`775`, `796`->`758`),
- * and descriptions + sizes wrap across 2–4 continuation lines.
+ * Tier 2 multi-line OCR block parser for noisy scanned Russian УПД tables.
+ * NEVER discards earlier rows when a repeated table header appears on page 2+.
  */
 function parseTier2MultiLineBlocks(rawLines: string[]): ParsedUpdItem[] {
   const lines = rawLines.map(cleanOcrLine).filter(Boolean);
-  // Find start of table body after column numbering / header line
+
+  // Start after the FIRST table header row only (do NOT overwrite on page 2+!)
   let startIdx = 0;
   for (let i = 0; i < lines.length; i++) {
-    if (/прослеживаемости|наименование\s+товара|е\s*д\s*и\s*н\s*и\s*ц\s*а/i.test(lines[i])) {
+    if (/прослеживаемости|наименование\s+товара/i.test(lines[i])) {
       startIdx = i + 1;
-    }
-    if (i >= startIdx && startIdx > 0 && /1\s+2|=[ ]*5|lx\s+fel/i.test(lines[i].toLowerCase())) {
-      startIdx = i + 1;
+      // Advance past the short column-numbering line right below this header
+      for (let j = i + 1; j < Math.min(i + 8, lines.length); j++) {
+        if (isBlockStartLine(lines[j])) {
+          startIdx = j;
+          break;
+        }
+      }
       break;
     }
   }
@@ -381,7 +413,20 @@ function parseTier2MultiLineBlocks(rawLines: string[]): ParsedUpdItem[] {
 
   for (let i = startIdx; i < lines.length; i++) {
     const line = lines[i];
-    if (isTableEndLine(line)) break;
+    if (isTableEndLine(line)) {
+      if (current && current.length > 0) {
+        blocks.push(current);
+        current = null;
+      }
+      continue;
+    }
+    if (isHeaderNoiseLine(line)) {
+      if (current && current.length > 0) {
+        blocks.push(current);
+        current = null;
+      }
+      continue;
+    }
     if (/^[=_\-~.,\s\\/+*]+$/.test(line) || line.length < 2) continue;
 
     if (isBlockStartLine(line)) {
@@ -399,40 +444,43 @@ function parseTier2MultiLineBlocks(rawLines: string[]): ParsedUpdItem[] {
     const contText = block.slice(1).join(' ');
     const fullText = `${head} ${contText}`;
 
-    // Skip noise/header lines accidentally caught
-    if (/счет-фактура|покупатель|продавец|налоговая\s+ставка|грузоотправитель/i.test(head)) continue;
+    if (isHeaderNoiseLine(head)) continue;
 
     // Extract optional SKU/article at the beginning of the head line
     let article: string | undefined;
     let descPart = head;
-    const skuMatch = /^([A-Za-zА-ЯЁа-яё]{2,5}[-\s]?\d{3,}[A-Za-zА-ЯЁа-яё0-9\-]*)[°®*]?\s+(?:[\dЧ7]\s+)?(.+)$/.exec(
-      head,
-    );
+    const skuMatch =
+      /^([A-Za-zА-ЯЁа-яё][A-Za-zА-ЯЁа-яё0-9]{1,4}[-\s]?\d{3,}[A-Za-zА-ЯЁа-яё0-9\-]*)[°®*]?\s+(?:\d{1,3}\s+|[Ч7]\s+)?(.+)$/.exec(
+        head,
+      );
     if (skuMatch) {
       article = normalizeOcrModelCode(skuMatch[1]).toUpperCase();
       descPart = skuMatch[2];
     }
 
-    // Truncate description on head line before OKEI / qty / price / OCR noise columns
+    // Truncate description on head line before OKEI / qty / price / VAT noise columns
     descPart = descPart
-      .replace(/\s+(?:715|775|796|758|79%|76|778|704|839|006|166)\b.*$/i, '')
+      .replace(/\s+(?:715|775|796|756|758|79%|76|778|704|839|006|166)\b.*$/i, '')
       .replace(/\s+\d{1,4}[.,](?:000|00\d)\b.*$/, '')
       .replace(/\s+\d{1,3}(?:[\s\u00a0]\d{3})*[.,]\d{2}\b.*$/, '')
       .replace(/\s+[23Ч£7]\s+\d[\d.,\s]*$/, '')
-      .replace(/\s+(?:без|акциза|22%|20%|10%).*$/i, '')
+      .replace(/\s+(?:без|гез|сез|акциза|22%|20%|10%).*$/i, '')
       .replace(/\s+\d{2,}\b.*$/, (m) => (/[()]/.test(m) ? m : ''))
       .replace(/\s+[Ч£]\d?\s*$/, '')
       .replace(/\s+[3]\s*$/, '')
       .replace(/^[Гг](?=[А-ЯЁ])/, '')
-      .replace(/[,;\s\-—]+$/, '')
+      .replace(/[,;\s\-—.]+$/, '')
       .trim();
 
-    // Normalize common OCR item noun typos
-    if (/^(?:xanar|xana)\b/i.test(descPart)) descPart = descPart.replace(/^(?:xanar|xana)\b/i, 'Халат');
+    if (/^(?:xanar|xana)\b/i.test(descPart)) {
+      descPart = descPart.replace(/^(?:xanar|xana)\b/i, 'Халат');
+    } else if (/^ха\s+(?=(?:женск|мужск|рабоч))/i.test(descPart)) {
+      descPart = descPart.replace(/^ха\s+/i, 'Халат ');
+    }
 
-    // Append fabric/color details from continuation line before any numbers/codes
+    // Append continuation lines cleaned of country / customs codes for size parsing
     const cleanCont = contText
-      .replace(/\b(?:акциза|без|налога|ндс|тайланд|шри-ланка|россия|китай|lw[pk\-a-z]+)\b/gi, ' ')
+      .replace(/\b(?:акциза|без|налога|ндс|тайланд|таиланд|шри-ланка|россия|китай|lw[pk\-a-z]+)\b/gi, ' ')
       .replace(/\b\d{6,}[/\d]*\b/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
@@ -441,54 +489,64 @@ function parseTier2MultiLineBlocks(rawLines: string[]): ParsedUpdItem[] {
     const { size: contSize } = extractSizeFromName(cleanCont);
     const size = contSize || headSize;
 
-    // Extract qty from `NNN,000` / `NNN.009` or `796 ... 5000` / `2000`
+    // Extract qty from `1 600,000` / `400,000` / `400.009` / `796 ... 5000`
     let qty: number | undefined;
+    const qtySpacedMatch = /\b(\d\s+\d{3})[.,](?:000|00\d|0\d0)\b/.exec(head);
     const qtyDecMatch = /\b(\d{1,4})[.,](?:000|00\d|0\d0)\b/.exec(head);
-    if (qtyDecMatch) {
+    if (qtySpacedMatch) {
+      qty = Number(qtySpacedMatch[1].replace(/\s+/g, ''));
+    } else if (qtyDecMatch) {
       qty = Number(qtyDecMatch[1]);
     } else {
-      const qtyIntKMatch = /\b(?:715|775|796|758|79%|76)\s+(?:[a-zа-яё]{1,4}\s+)?(\d{1,2})000\b/i.exec(head);
+      const qtyIntKMatch = /\b(?:715|775|796|756|758|79%|76)\s+(?:[a-zа-яё]{1,4}\s+)?(\d{1,2})000\b/i.exec(head);
       if (qtyIntKMatch) {
         qty = Number(qtyIntKMatch[1]);
       }
     }
 
-    // Extract unitPrice and totalAmount (ignore tiny decimal thicknesses like 0.08 / 0.12)
-    const monies = extractMoneyValues(head).filter((v) => v >= 1);
-    let unitPrice: number | undefined;
+    // Extract totalAmount (exact kopecks!)
+    const monies = extractMoneyValues(head);
+    const collapsed = extractCollapsedTotal(head);
     let totalAmount: number | undefined;
-    if (monies.length >= 2) {
+    if (monies.length > 0) {
       totalAmount = Math.max(...monies);
-      unitPrice = Math.min(...monies.filter((m) => m !== totalAmount));
-    } else if (monies.length === 1) {
-      totalAmount = monies[0];
     }
-
-    // Also detect trailing space-separated total like "7050 00" or "5 280,00" already handled
+    if (collapsed !== undefined && (totalAmount === undefined || collapsed > totalAmount)) {
+      totalAmount = collapsed;
+    }
     if (totalAmount === undefined) {
-      const fallbackSum = /\b(\d{3,6})[.,](\d{2})\b/.exec(fullText);
-      if (fallbackSum) totalAmount = parseRuNumber(`${fallbackSum[1]}.${fallbackSum[2]}`);
+      const fallbackSum = extractMoneyValues(fullText);
+      if (fallbackSum.length > 0) totalAmount = Math.max(...fallbackSum);
     }
 
-    // Derive qty from netSum / unitPrice only when ratio is close to a clean integer
-    if (!qty && unitPrice && totalAmount && unitPrice > 0) {
-      const ratio = totalAmount / unitPrice;
-      const netEst = ratio / 1.22;
-      const nearestNet = Math.round(netEst);
-      const nearestRaw = Math.round(ratio);
-      if (nearestNet >= 1 && nearestNet <= 2000 && Math.abs(netEst - nearestNet) <= 0.08) {
-        qty = nearestNet;
-      } else if (nearestRaw >= 1 && nearestRaw <= 2000 && Math.abs(ratio - nearestRaw) <= 0.08) {
-        qty = nearestRaw;
+    // Derive qty from earlier monetary value if OCR dropped qty
+    if (!qty && totalAmount !== undefined && totalAmount > 0 && monies.length >= 2) {
+      const candidates = monies.filter((v) => v < totalAmount! && v >= 5);
+      for (const v of candidates) {
+        for (const vatFactor of [1, 1.22, 1.2]) {
+          const est = totalAmount / (v * vatFactor);
+          const near = Math.round(est);
+          if (near >= 1 && near <= 2000 && Math.abs(est - near) <= 0.025) {
+            qty = near;
+            break;
+          }
+        }
+        if (qty) break;
       }
     }
     if (!qty || qty <= 0) qty = 1;
 
-    // Require a meaningful description containing at least a noun or 4+ letters
+    // ALWAYS compute exact kopeck unitPrice (with VAT) from totalAmount / qty when both exist
+    let unitPrice: number | undefined;
+    if (totalAmount !== undefined && qty > 0) {
+      unitPrice = roundMoney(totalAmount / qty);
+    } else if (monies.length > 0) {
+      unitPrice = roundMoney(monies[0]);
+    }
+
     const name = headClean.replace(/[,;\s]+$/, '').trim();
     if (name.length < 4 || !/[А-Яа-яЁёA-Za-z]{4,}/.test(name)) continue;
 
-    // Unit detection
     const unit = /\b(?:пар|пара)\b/i.test(head) ? 'пар' : /\b(?:шт)\b/i.test(head) ? 'шт.' : inferDefaultUnit(name);
 
     items.push({
@@ -499,7 +557,7 @@ function parseTier2MultiLineBlocks(rawLines: string[]): ParsedUpdItem[] {
       unit,
       qty,
       unitPrice,
-      totalAmount,
+      totalAmount: totalAmount !== undefined ? roundMoney(totalAmount) : undefined,
     });
   }
 
@@ -508,14 +566,29 @@ function parseTier2MultiLineBlocks(rawLines: string[]): ParsedUpdItem[] {
 
 /**
  * Parses Russian УПД table lines from OCR / PDF text.
- * Tier 1 handles clean digital/OCR lines with OKEI codes; Tier 2 falls back to
- * multi-line block extraction for noisy scanned УПД tables.
+ * Runs both Tier 1 (clean OKEI) and Tier 2 (multi-line noisy scan blocks)
+ * and returns whichever extracts MORE rows.
  */
 export function parseUpdItemsFromText(text: string): ParsedUpdItem[] {
   const lines = text.replace(/\r/g, '').split('\n');
   const tier1 = parseTier1CleanOkei(lines.map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean));
-  if (tier1.length > 0) return tier1;
-  return parseTier2MultiLineBlocks(lines);
+  const tier2 = parseTier2MultiLineBlocks(lines);
+  return tier2.length > tier1.length ? tier2 : tier1;
+}
+
+/**
+ * Parses a multi-page УПД by extracting each page independently and merging
+ * all rows with sequential line numbers (1..N).
+ */
+export function parseUpdItemsFromPages(pageTexts: string[]): ParsedUpdItem[] {
+  const merged: ParsedUpdItem[] = [];
+  for (const pageText of pageTexts) {
+    const pageRows = parseUpdItemsFromText(pageText);
+    for (const row of pageRows) {
+      merged.push({ ...row, lineNo: merged.length + 1 });
+    }
+  }
+  return merged;
 }
 
 function tokenize(text: string): string[] {
@@ -555,8 +628,6 @@ function extractNumbers(s?: string): string[] {
 
 /**
  * Matches a parsed УПД or invoice row against open/ordered requests in the vault.
- * Includes OCR typo normalization, fuzzy Russian stem/bigram similarity, and optional
- * basis/invoice number boost.
  */
 export function matchUpdItemToVault(
   updItem: ParsedUpdItem,
@@ -580,7 +651,6 @@ export function matchUpdItemToVault(
     let score = 0;
     const reasons: string[] = [];
 
-    // 1. Fuzzy token / stem / bigram name similarity (up to 0.55)
     const itemTokens = tokenize(`${it.name} ${it.article ?? ''}`);
     if (updTokens.length > 0 && itemTokens.length > 0) {
       let bestSum = 0;
@@ -599,13 +669,11 @@ export function matchUpdItemToVault(
       if (strongMatches >= 1 && avgSim >= 0.38) reasons.push('название');
     }
 
-    // 2. Article / model code match with OCR normalization (+0.28)
     const hayArt = normalizeOcrWords(`${it.name} ${it.article ?? ''}`).replace(/\s+/g, '');
     if (updArtNorm && updArtNorm.length >= 3 && hayArt.includes(updArtNorm)) {
       score += 0.28;
       reasons.push('артикул');
     } else if (updItem.name) {
-      // Also catch model codes embedded inside item name, e.g. "(DG-043)" vs "(06-043)"
       const modelInName = /\b([a-zа-яё]{2}-\d{3,4})\b/i.exec(normalizeOcrWords(updItem.name));
       if (modelInName && hayArt.includes(modelInName[1].toLowerCase())) {
         score += 0.25;
@@ -613,7 +681,6 @@ export function matchUpdItemToVault(
       }
     }
 
-    // 3. Size match (+0.15 / mismatch -0.12)
     if (updSizeNorm && it.size) {
       const itSizeNorm = it.size.toLowerCase().replace(/\s+/g, '');
       if (itSizeNorm === updSizeNorm || itSizeNorm.includes(updSizeNorm) || updSizeNorm.includes(itSizeNorm)) {
@@ -624,14 +691,12 @@ export function matchUpdItemToVault(
       }
     }
 
-    // 4. Supplier match (+0.14)
     const supName = it.supplierId ? supMap.get(it.supplierId)?.name.toLowerCase().replace(/[«»"']/g, '') ?? '' : '';
     if (sellerLower && supName && (sellerLower.includes(supName) || supName.includes(sellerLower))) {
       score += 0.14;
       reasons.push('поставщик');
     }
 
-    // 5. Basis / invoice number match (+0.30)
     if (basisNums.length > 0 && (it.invoiceNo || it.contractSpec)) {
       const refHay = `${it.invoiceNo ?? ''} ${it.contractSpec ?? ''}`;
       if (basisNums.some((num) => refHay.includes(num))) {
@@ -640,7 +705,6 @@ export function matchUpdItemToVault(
       }
     }
 
-    // 6. Exact remaining quantity bonus (+0.08)
     const remaining = Math.max(0, it.qty - (it.receivedQty ?? 0));
     if (Math.abs(remaining - updItem.qty) < 0.001) {
       score += 0.08;

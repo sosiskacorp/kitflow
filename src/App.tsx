@@ -174,7 +174,7 @@ export function App() {
             <span>Выйти</span>
           </button>
           <div className="muted" style={{ fontSize: 10.5, padding: '2px 12px 0' }}>
-            KitFlow v1.6.1
+            KitFlow v1.7.0
           </div>
         </div>
       </aside>

@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, FileUp, Package, Plus, Warehouse } from 'lucide-react';
-import { isActiveForOrder, type VaultDocument } from '../core/domain/schema';
+import { formatRub, isActiveForOrder, type VaultDocument } from '../core/domain/schema';
 import { buildLimitReport } from '../core/limits/limitEngine';
 import { matchSupplierForItem } from '../core/matching/matcher';
 
@@ -184,7 +184,7 @@ export function DashboardView({ doc, onNavigate }: DashboardViewProps) {
         <div className="card">
           <div className="card-title">
             <span>
-              Лимит без договора ({doc.limits.monthlyLimitRub.toLocaleString('ru-RU')} ₽/мес.)
+              Лимит без договора ({formatRub(doc.limits.monthlyLimitRub)}/мес.)
             </span>
             <button className="btn btn-sm" onClick={() => onNavigate('limits')}>
               Калькулятор →
@@ -205,7 +205,7 @@ export function DashboardView({ doc, onNavigate }: DashboardViewProps) {
                         {row.name}
                       </span>
                       <span className="num pii">
-                        {Math.round(row.value).toLocaleString('ru-RU')} ₽ ({Math.round(share * 100)}%)
+                        {formatRub(row.value)} ({Math.round(share * 100)}%)
                       </span>
                     </div>
                     <div className={`progress ${cls}`}>

@@ -247,3 +247,24 @@ export function formatRuDate(iso?: string): string {
   if (!m) return iso;
   return `${m[3]}.${m[2]}.${m[1]}`;
 }
+
+/** Rounds a monetary value cleanly to 2 decimal places (exact kopecks). */
+export function roundMoney(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return Math.round((val + Number.EPSILON) * 100) / 100;
+}
+
+/** Formats a monetary value in Russian locale strictly to 2 decimal places (e.g. "12 345,67"). */
+export function formatMoney(val?: number): string {
+  if (val === undefined || val === null || !Number.isFinite(val)) return '';
+  return roundMoney(val).toLocaleString('ru-RU', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+/** Formats a monetary value with ruble sign strictly to kopecks (e.g. "12 345,67 ₽"). */
+export function formatRub(val?: number): string {
+  const f = formatMoney(val);
+  return f ? `${f} ₽` : '—';
+}

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Calculator, FileDown } from 'lucide-react';
-import { todayIsoDate, type VaultDocument } from '../core/domain/schema';
+import { formatMoney, formatRub, roundMoney, todayIsoDate, type VaultDocument } from '../core/domain/schema';
 import { exportSpecificationToDocx } from '../core/exporters/docxSpecExporter';
 import { buildLimitReport, evaluateInvoiceLimit } from '../core/limits/limitEngine';
 import { matchSupplierForItem } from '../core/matching/matcher';
@@ -55,7 +55,7 @@ export function LimitSpecView({ doc, onNotify }: LimitSpecViewProps) {
       }));
   }, [supplierActiveItems, excluded, articles, prices, memoMap]);
 
-  const specTotal = specLines.reduce((acc, l) => acc + l.qty * l.unitPriceVat, 0);
+  const specTotal = roundMoney(specLines.reduce((acc, l) => acc + roundMoney(l.qty * l.unitPriceVat), 0));
   const effectiveCheckAmount = Number(calcAmount.replace(',', '.')) || specTotal;
 
   const decision = evaluateInvoiceLimit({
@@ -105,7 +105,7 @@ export function LimitSpecView({ doc, onNotify }: LimitSpecViewProps) {
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div className="card-title">
           <span className="row-inline">
-            <Calculator size={16} /> Проверка лимита ({doc.limits.monthlyLimitRub.toLocaleString('ru-RU')} ₽/мес.,{' '}
+            <Calculator size={16} /> Проверка лимита ({formatRub(doc.limits.monthlyLimitRub)}/мес.,{' '}
             {doc.limits.mode === 'per_supplier' ? 'по поставщику' : 'общий'})
           </span>
         </div>
@@ -140,8 +140,8 @@ export function LimitSpecView({ doc, onNotify }: LimitSpecViewProps) {
               className="input num"
               type="number"
               min="0"
-              step="any"
-              placeholder={String(Math.round(specTotal))}
+              step="0.01"
+              placeholder={specTotal.toFixed(2)}
               value={calcAmount}
               onChange={(e) => setCalcAmount(e.target.value)}
             />
@@ -153,9 +153,9 @@ export function LimitSpecView({ doc, onNotify }: LimitSpecViewProps) {
             <strong>{decision.message}</strong>
             <div style={{ fontSize: 12, marginTop: 3 }}>
               Уже использовано без договора в месяце:{' '}
-              <span className="num pii">{Math.round(decision.usedInMonthRub).toLocaleString('ru-RU')} ₽</span>{' '}
+              <span className="num pii">{formatRub(decision.usedInMonthRub)}</span>{' '}
               · Остаток до счёта:{' '}
-              <span className="num pii">{Math.round(decision.remainingBeforeRub).toLocaleString('ru-RU')} ₽</span>
+              <span className="num pii">{formatRub(decision.remainingBeforeRub)}</span>
             </div>
           </div>
         </div>
@@ -261,7 +261,7 @@ export function LimitSpecView({ doc, onNotify }: LimitSpecViewProps) {
                           className="input num"
                           type="number"
                           min="0"
-                          step="any"
+                          step="0.01"
                           style={{ padding: '4px 6px', fontSize: 12 }}
                           placeholder="0.00"
                           value={prices[it.id] ?? (it.unitPriceVat ? String(it.unitPriceVat) : '')}
@@ -269,10 +269,7 @@ export function LimitSpecView({ doc, onNotify }: LimitSpecViewProps) {
                         />
                       </td>
                       <td className="num pii" style={{ textAlign: 'right', fontWeight: 600 }}>
-                        {(it.qty * unitPrice).toLocaleString('ru-RU', {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}
+                        {formatMoney(roundMoney(it.qty * unitPrice))}
                       </td>
                     </tr>
                   );
@@ -283,11 +280,7 @@ export function LimitSpecView({ doc, onNotify }: LimitSpecViewProps) {
                   ИТОГО с НДС по выбранным позициям:
                 </td>
                 <td className="num pii" style={{ textAlign: 'right', fontWeight: 700 }}>
-                  {specTotal.toLocaleString('ru-RU', {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}{' '}
-                  ₽
+                  {formatRub(specTotal)}
                 </td>
               </tr>
             </tbody>
@@ -329,12 +322,12 @@ export function LimitSpecView({ doc, onNotify }: LimitSpecViewProps) {
                           fontWeight: over || warn ? 700 : undefined,
                         }}
                       >
-                        {v > 0 ? Math.round(v).toLocaleString('ru-RU') : '—'}
+                        {v > 0 ? formatMoney(v) : '—'}
                       </td>
                     );
                   })}
                   <td className="num pii" style={{ textAlign: 'right', fontWeight: 700 }}>
-                    {Math.round(r.yearTotal).toLocaleString('ru-RU')}
+                    {formatMoney(r.yearTotal)}
                   </td>
                 </tr>
               ))}

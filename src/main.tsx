@@ -5,7 +5,7 @@ import './styles/app.css';
 
 // Self-heal once if a stale cached HTML references an old dynamic chunk hash
 window.addEventListener('vite:preloadError', (event) => {
-  const key = 'kitflow-preload-reloaded-1.6.1';
+  const key = 'kitflow-preload-reloaded-1.7.0';
   if (sessionStorage.getItem(key)) return;
   event.preventDefault();
   sessionStorage.setItem(key, '1');

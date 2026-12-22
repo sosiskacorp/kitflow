@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createDemoVault } from '../domain/factory';
+import { formatMoney, formatRub, roundMoney } from '../domain/schema';
 import {
   extractUpdHeader,
   isLikelyUpdText,
   matchUpdItemToVault,
+  parseUpdItemsFromPages,
   parseUpdItemsFromText,
 } from '../parsers/updParser';
 
@@ -111,5 +113,53 @@ describe('УПД Parser & Receipt Auto-Matcher', () => {
     expect(matches.length).toBeGreaterThan(0);
     expect(matches[0].reason).toContain('№ счёта/спец.');
     expect(matches[0].score).toBeGreaterThan(0.7);
+  });
+
+  it('keeps all rows across multi-page УПД scans when page 2 repeats the table header', () => {
+    const page1 = `
+      Универсальный передаточный документ
+      Счет-фактура № ТЕСТ-200 от 18 декабря 2026
+      Продавец: ООО «ПромЗащита-Бета»
+      Наименование товара прослеживаемости
+      [АБ-00001001 1 Халат мужской рабочий 796 5,000 1 155,74 без 22% 7 050,00
+      тк.диагональ
+      (44-46)/170-176)
+      [АБ-00001001 2 Халат мужской рабочий 796 2,000 1 155,74 без 22% 2 820,00
+      тк.диагональ
+      (48-50)/170-176)
+    `;
+    const page2 = `
+      Универсальный передаточный документ № ТЕСТ-200 от 18 декабря 2026 Лист 2
+      Наименование товара прослеживаемости
+      [АБ-00001002 3 Ха женский рабочий 796 2,000 1 201,64 без 22% 2 932,00
+      тк.диагональ
+      (48-50)/170-176)
+      Всего к оплате 12 802,00
+    `;
+    const rows = parseUpdItemsFromPages([page1, page2]);
+    expect(rows).toHaveLength(3);
+    expect(rows[0].lineNo).toBe(1);
+    expect(rows[0].size).toBe('44-46/170-176');
+    expect(rows[0].qty).toBe(5);
+    expect(rows[0].unitPrice).toBe(1410);
+    expect(rows[0].totalAmount).toBe(7050);
+
+    expect(rows[1].lineNo).toBe(2);
+    expect(rows[1].size).toBe('48-50/170-176');
+    expect(rows[1].qty).toBe(2);
+    expect(rows[1].totalAmount).toBe(2820);
+
+    expect(rows[2].lineNo).toBe(3);
+    expect(rows[2].name).toContain('Халат женский');
+    expect(rows[2].unitPrice).toBe(1466);
+    expect(rows[2].totalAmount).toBe(2932);
+  });
+
+  it('rounds and formats money strictly to exact kopecks', () => {
+    expect(roundMoney(1234.567)).toBe(1234.57);
+    expect(roundMoney(100 / 3)).toBe(33.33);
+    expect(formatMoney(1234.5)).toMatch(/1[\s\u00a0]234,50/);
+    expect(formatRub(7050)).toMatch(/7[\s\u00a0]050,00 ₽/);
+    expect(formatRub(undefined)).toBe('—');
   });
 });

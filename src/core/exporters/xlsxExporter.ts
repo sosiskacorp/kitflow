@@ -1,5 +1,6 @@
 import {
   formatRuDate,
+  roundMoney,
   STATUS_META,
   type VaultDocument,
 } from '../domain/schema';
@@ -117,7 +118,7 @@ export async function exportVaultToXlsx(doc: VaultDocument): Promise<Uint8Array>
       it.receivedQty ?? '',
       sanitizeSpreadsheetCell(supName),
       sanitizeSpreadsheetCell(formatRuDate(it.requestedDate)),
-      it.totalAmount ?? '',
+      it.totalAmount !== undefined ? roundMoney(it.totalAmount) : '',
       sanitizeSpreadsheetCell(it.invoiceNo ?? ''),
       sanitizeSpreadsheetCell(it.contractSpec ?? ''),
       sanitizeSpreadsheetCell(it.deliveryTerm ?? ''),

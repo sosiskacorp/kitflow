@@ -5,16 +5,20 @@ import {
   FileCheck2,
   FileSpreadsheet,
   FileUp,
+  FolderPlus,
   Plus,
   Receipt,
   RefreshCw,
   Trash2,
+  X,
 } from 'lucide-react';
 import { ScanViewer } from '../components/ScanViewer';
 import { sha256Hex } from '../core/crypto/encoding';
 import {
+  formatRub,
   formatRuDate,
   makeId,
+  roundMoney,
   todayIsoDate,
   UNIT_OPTIONS,
   type AttachmentRef,
@@ -36,7 +40,7 @@ import {
   extractUpdHeader,
   isLikelyUpdText,
   matchUpdItemToVault,
-  parseUpdItemsFromText,
+  parseUpdItemsFromPages,
   type ParsedUpdItem,
   type UpdMatchCandidate,
 } from '../core/parsers/updParser';
@@ -65,37 +69,106 @@ interface InvoiceRowState extends ParsedInvoiceItem {
   candidates: UpdMatchCandidate[];
 }
 
+interface QueuedImportDoc {
+  id: string;
+  fileName: string;
+  mode: ImportMode;
+  status: 'pending' | 'done';
+  parsed: ParsedMemoResult;
+  rawFileBytes: Uint8Array;
+  rawFileMime: string;
+  activePageIdx: number;
+  visualRotation: number;
+  attachScan: boolean;
+  // УПД fields
+  updNumber: string;
+  updDate: string;
+  updSeller: string;
+  updBasis: string;
+  updRows: UpdRowState[];
+  // Invoice fields
+  invNumber: string;
+  invDate: string;
+  invSeller: string;
+  invTotal: string;
+  invMarkPaid: boolean;
+  invRows: InvoiceRowState[];
+}
+
+function buildUpdState(parsed: ParsedMemoResult, doc: VaultDocument) {
+  const pageTexts = parsed.pages.map((p) => p.rawText);
+  const combinedText = pageTexts.join('\n');
+  const hdr = extractUpdHeader(combinedText);
+  const items = parseUpdItemsFromPages(pageTexts);
+  const rows: UpdRowState[] = items.map((it) => {
+    const candidates = matchUpdItemToVault(it, hdr.sellerName, doc, hdr.basis);
+    const best = candidates[0];
+    return {
+      ...it,
+      candidates,
+      matchedItemId: best && best.score >= 0.28 ? best.item.id : '',
+    };
+  });
+  return {
+    updNumber: hdr.updNumber,
+    updDate: hdr.updDate ?? todayIsoDate(),
+    updSeller: hdr.sellerName,
+    updBasis: hdr.basis ?? '',
+    updRows: rows,
+  };
+}
+
+function buildInvoiceState(parsed: ParsedMemoResult, doc: VaultDocument) {
+  const combinedText = parsed.pages.map((p) => p.rawText).join('\n');
+  const hdr = extractInvoiceHeader(combinedText);
+  const items = parseInvoiceItemsFromText(combinedText);
+  const computedSum = roundMoney(items.reduce((acc, it) => acc + (it.totalAmount ?? 0), 0));
+  const total = hdr.totalSum ?? (computedSum > 0 ? roundMoney(computedSum) : undefined);
+  const rows: InvoiceRowState[] = items.map((it) => {
+    const candidates = matchInvoiceItemToVault(it, hdr.sellerName, doc, hdr.invoiceNumber);
+    const best = candidates[0];
+    return {
+      ...it,
+      candidates,
+      matchedItemId: best && best.score >= 0.28 ? best.item.id : '',
+    };
+  });
+  return {
+    invNumber: hdr.invoiceNumber,
+    invDate: hdr.invoiceDate ?? todayIsoDate(),
+    invSeller: hdr.sellerName,
+    invTotal: total !== undefined ? total.toFixed(2) : '',
+    invMarkPaid: false,
+    invRows: rows,
+  };
+}
+
+function detectModeFromText(combinedText: string, fileName: string): ImportMode {
+  if (fileName.toLowerCase().endsWith('.docx')) return 'memo';
+  if (isLikelyUpdText(combinedText)) return 'upd';
+  if (isLikelyInvoiceText(combinedText)) return 'invoice';
+  return 'memo';
+}
+
+function formatQueuePillLabel(qd: QueuedImportDoc, index: number): string {
+  const n = index + 1;
+  if (qd.mode === 'upd') return `${n}. УПД № ${qd.updNumber || 'б/н'} · ${qd.updRows.length} поз.`;
+  if (qd.mode === 'invoice') return `${n}. Счёт № ${qd.invNumber || 'б/н'} · ${qd.invRows.length} поз.`;
+  return `${n}. СЗ ${qd.parsed.memoNumber || 'б/н'} · ${qd.parsed.items.length} поз.`;
+}
+
 export function ImportView({
   doc,
   onUpdateDoc,
   onPutAttachment,
   onNotify,
 }: ImportViewProps) {
-  const [mode, setMode] = useState<ImportMode>('memo');
+  const [defaultMode, setDefaultMode] = useState<ImportMode>('memo');
   const [dragOver, setDragOver] = useState(false);
   const [progress, setProgress] = useState<{ label: string; percent: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [rawFileBytes, setRawFileBytes] = useState<Uint8Array | null>(null);
-  const [rawFileMime, setRawFileMime] = useState<string>('');
-  const [parsed, setParsed] = useState<ParsedMemoResult | null>(null);
-  const [activePageIdx, setActivePageIdx] = useState(0);
-  const [visualRotation, setVisualRotation] = useState(0);
-  const [attachScan, setAttachScan] = useState(true);
-
-  // УПД Receipt state
-  const [updNumber, setUpdNumber] = useState('');
-  const [updDate, setUpdDate] = useState('');
-  const [updSeller, setUpdSeller] = useState('');
-  const [updBasis, setUpdBasis] = useState('');
-  const [updRows, setUpdRows] = useState<UpdRowState[]>([]);
-
-  // Invoice (Счёт на оплату) state
-  const [invNumber, setInvNumber] = useState('');
-  const [invDate, setInvDate] = useState('');
-  const [invSeller, setInvSeller] = useState('');
-  const [invTotal, setInvTotal] = useState<string>('');
-  const [invMarkPaid, setInvMarkPaid] = useState(false);
-  const [invRows, setInvRows] = useState<InvoiceRowState[]>([]);
+  const [queue, setQueue] = useState<QueuedImportDoc[]>([]);
+  const [activeDocId, setActiveDocId] = useState<string | null>(null);
 
   const memoMap = useMemo(() => new Map(doc.memos.map((m) => [m.id, m])), [doc.memos]);
   const openItems = useMemo(
@@ -106,150 +179,122 @@ export function ImportView({
     [doc.items],
   );
 
-  const hydrateUpdFromParsed = (res: ParsedMemoResult) => {
-    const combinedText = res.pages.map((p) => p.rawText).join('\n');
-    const hdr = extractUpdHeader(combinedText);
-    const items = parseUpdItemsFromText(combinedText);
-    setUpdNumber(hdr.updNumber);
-    setUpdDate(hdr.updDate ?? todayIsoDate());
-    setUpdSeller(hdr.sellerName);
-    setUpdBasis(hdr.basis ?? '');
-    setUpdRows(
-      items.map((it) => {
-        const candidates = matchUpdItemToVault(it, hdr.sellerName, doc, hdr.basis);
-        const best = candidates[0];
-        return {
-          ...it,
-          candidates,
-          matchedItemId: best && best.score >= 0.28 ? best.item.id : '',
-        };
-      }),
-    );
+  const activeDoc = useMemo(
+    () => queue.find((q) => q.id === activeDocId) ?? queue[0] ?? null,
+    [queue, activeDocId],
+  );
+
+  const currentMode: ImportMode = activeDoc ? activeDoc.mode : defaultMode;
+
+  const patchActive = (updater: (prev: QueuedImportDoc) => QueuedImportDoc) => {
+    if (!activeDoc) return;
+    setQueue((prev) => prev.map((q) => (q.id === activeDoc.id ? updater(q) : q)));
   };
 
-  const hydrateInvoiceFromParsed = (res: ParsedMemoResult) => {
-    const combinedText = res.pages.map((p) => p.rawText).join('\n');
-    const hdr = extractInvoiceHeader(combinedText);
-    const items = parseInvoiceItemsFromText(combinedText);
-    setInvNumber(hdr.invoiceNumber);
-    setInvDate(hdr.invoiceDate ?? todayIsoDate());
-    setInvSeller(hdr.sellerName);
-    const computedSum = items.reduce((acc, it) => acc + (it.totalAmount ?? 0), 0);
-    const total = hdr.totalSum ?? (computedSum > 0 ? Math.round(computedSum * 100) / 100 : undefined);
-    setInvTotal(total !== undefined ? String(total) : '');
-    setInvRows(
-      items.map((it) => {
-        const candidates = matchInvoiceItemToVault(it, hdr.sellerName, doc, hdr.invoiceNumber);
-        const best = candidates[0];
-        return {
-          ...it,
-          candidates,
-          matchedItemId: best && best.score >= 0.28 ? best.item.id : '',
-        };
-      }),
-    );
+  const selectNextPending = (nextQueue: QueuedImportDoc[], excludeId?: string) => {
+    const nextPending = nextQueue.find((q) => q.id !== excludeId && q.status === 'pending');
+    if (nextPending) {
+      setActiveDocId(nextPending.id);
+    } else if (nextQueue.length > 0) {
+      const stillActive = nextQueue.find((q) => q.id === excludeId);
+      setActiveDocId(stillActive ? stillActive.id : nextQueue[0].id);
+    } else {
+      setActiveDocId(null);
+    }
   };
 
-  const rematchUpdRows = () => {
-    setUpdRows((prev) =>
-      prev.map((row) => {
-        const candidates = matchUpdItemToVault(row, updSeller, doc, updBasis);
-        const best = candidates[0];
-        return {
-          ...row,
-          candidates,
-          matchedItemId: best && best.score >= 0.28 ? best.item.id : row.matchedItemId,
-        };
-      }),
-    );
-  };
-
-  const rematchInvoiceRows = () => {
-    setInvRows((prev) =>
-      prev.map((row) => {
-        const candidates = matchInvoiceItemToVault(row, invSeller, doc, invNumber);
-        const best = candidates[0];
-        return {
-          ...row,
-          candidates,
-          matchedItemId: best && best.score >= 0.28 ? best.item.id : row.matchedItemId,
-        };
-      }),
-    );
-  };
-
-  const handleFile = async (file: File) => {
+  const handleFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
     setError(null);
-    setParsed(null);
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const lower = file.name.toLowerCase();
+
+    const addedDocs: QueuedImportDoc[] = [];
 
     try {
-      if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
-        setProgress({ label: 'Чтение книги Excel локально...', percent: 40 });
-        const { doc: imported, stats } = await importWorkbookXlsx(bytes, file.name);
-        await onUpdateDoc(
-          (prev) => ({
-            ...imported,
-            security: prev.security,
-            auditLog: prev.auditLog,
-          }),
-          {
-            action: 'XLSX_IMPORTED',
-            entityType: 'vault',
-            entityId: file.name,
-            summary: `Импортирована книга ${file.name}: поставщиков ${stats.suppliersCount}, правил ${stats.rulesCount}, СЗ ${stats.memosCount}, активных ${stats.activeItemsCount}`,
-          },
-          { immediate: true },
-        );
-        setProgress(null);
-        onNotify(
-          `Импорт завершён: ${stats.memosCount} СЗ, ${stats.activeItemsCount} к заказу, ${stats.orderedItemsCount} заказано, ${stats.journalOnlyCount} из Журнала`,
-        );
-        return;
-      }
+      for (let idx = 0; idx < files.length; idx++) {
+        const file = files[idx];
+        const prefix = files.length > 1 ? `Файл ${idx + 1} из ${files.length} (${file.name}): ` : '';
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const lower = file.name.toLowerCase();
 
-      setRawFileBytes(bytes);
-      setRawFileMime(
-        file.type ||
+        if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+          setProgress({ label: `${prefix}Чтение книги Excel локально...`, percent: 40 });
+          const { doc: imported, stats } = await importWorkbookXlsx(bytes, file.name);
+          await onUpdateDoc(
+            (prev) => ({
+              ...imported,
+              security: prev.security,
+              auditLog: prev.auditLog,
+            }),
+            {
+              action: 'XLSX_IMPORTED',
+              entityType: 'vault',
+              entityId: file.name,
+              summary: `Импортирована книга ${file.name}: поставщиков ${stats.suppliersCount}, правил ${stats.rulesCount}, СЗ ${stats.memosCount}, активных ${stats.activeItemsCount}`,
+            },
+            { immediate: true },
+          );
+          onNotify(
+            `Импорт Excel завершён: ${stats.memosCount} СЗ, ${stats.activeItemsCount} к заказу, ${stats.orderedItemsCount} заказано`,
+          );
+          continue;
+        }
+
+        const mime =
+          file.type ||
           (lower.endsWith('.pdf')
             ? 'application/pdf'
-            : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
-      );
+            : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
 
-      if (lower.endsWith('.docx')) {
-        setProgress({ label: 'Локальный разбор DOCX...', percent: 50 });
-        const result = await parseDocxMemo(bytes, file.name);
-        setParsed(result);
-        setMode('memo');
-        setActivePageIdx(0);
-        setVisualRotation(0);
-        setProgress(null);
-        return;
-      }
-
-      if (lower.endsWith('.pdf')) {
-        const result = await parsePdfMemo(bytes, file.name, {
-          enableOcr: true,
-          onProgress: (label, percent) => setProgress({ label, percent }),
-        });
-        setParsed(result);
-        setActivePageIdx(0);
-        setVisualRotation(0);
-        setProgress(null);
-
-        const combinedText = result.pages.map((p) => p.rawText).join('\n');
-        if (mode === 'upd' || isLikelyUpdText(combinedText)) {
-          setMode('upd');
-          hydrateUpdFromParsed(result);
-        } else if (mode === 'invoice' || isLikelyInvoiceText(combinedText)) {
-          setMode('invoice');
-          hydrateInvoiceFromParsed(result);
+        let parsed: ParsedMemoResult;
+        if (lower.endsWith('.docx')) {
+          setProgress({ label: `${prefix}Локальный разбор DOCX...`, percent: 50 });
+          parsed = await parseDocxMemo(bytes, file.name);
+        } else if (lower.endsWith('.pdf')) {
+          parsed = await parsePdfMemo(bytes, file.name, {
+            enableOcr: true,
+            onProgress: (label, percent) => setProgress({ label: `${prefix}${label}`, percent }),
+          });
+        } else {
+          setError(`Неподдерживаемый формат файла: ${file.name}`);
+          continue;
         }
-        return;
+
+        const combinedText = parsed.pages.map((p) => p.rawText).join('\n');
+        // Strictly auto-detect by document CONTENT so switching СЗ -> Счёт -> УПД always works seamlessly
+        const detectedMode = detectModeFromText(combinedText, file.name);
+        const updState = detectedMode === 'upd' ? buildUpdState(parsed, doc) : {
+          updNumber: '', updDate: todayIsoDate(), updSeller: '', updBasis: '', updRows: [],
+        };
+        const invState = detectedMode === 'invoice' ? buildInvoiceState(parsed, doc) : {
+          invNumber: '', invDate: todayIsoDate(), invSeller: '', invTotal: '', invMarkPaid: false, invRows: [],
+        };
+
+        addedDocs.push({
+          id: makeId('imp'),
+          fileName: file.name,
+          mode: detectedMode,
+          status: 'pending',
+          parsed,
+          rawFileBytes: bytes,
+          rawFileMime: mime,
+          activePageIdx: 0,
+          visualRotation: 0,
+          attachScan: true,
+          ...updState,
+          ...invState,
+        });
       }
 
-      throw new Error('Поддерживаются форматы .pdf, .docx и .xlsx.');
+      if (addedDocs.length > 0) {
+        setQueue((prev) => [...prev, ...addedDocs]);
+        setActiveDocId(addedDocs[0].id);
+        setDefaultMode(addedDocs[0].mode);
+        if (addedDocs.length > 1) {
+          onNotify(`Распознано и добавлено в очередь: ${addedDocs.length} док.`);
+        }
+      }
+      setProgress(null);
     } catch (err) {
       setProgress(null);
       setError(err instanceof Error ? err.message : 'Ошибка разбора файла.');
@@ -259,26 +304,27 @@ export function ImportView({
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
-    const f = e.dataTransfer.files?.[0];
-    if (f) void handleFile(f);
+    if (e.dataTransfer.files?.length) {
+      void handleFiles(e.dataTransfer.files);
+    }
   };
 
   const reRunPdfOcrRotated = async (deltaDeg: number) => {
-    if (!rawFileBytes || !parsed || !parsed.fileName.toLowerCase().endsWith('.pdf')) return;
-    const nextRot = (visualRotation + deltaDeg) % 360;
-    setVisualRotation(nextRot);
+    if (!activeDoc || !activeDoc.fileName.toLowerCase().endsWith('.pdf')) return;
+    const nextRot = (activeDoc.visualRotation + deltaDeg) % 360;
     try {
-      const res = await parsePdfMemo(rawFileBytes, parsed.fileName, {
+      const res = await parsePdfMemo(activeDoc.rawFileBytes, activeDoc.fileName, {
         enableOcr: true,
         forceRotation: nextRot,
         onProgress: (label, percent) => setProgress({ label, percent }),
       });
-      setParsed(res);
-      if (mode === 'upd') {
-        hydrateUpdFromParsed(res);
-      } else if (mode === 'invoice') {
-        hydrateInvoiceFromParsed(res);
-      }
+      patchActive((prev) => ({
+        ...prev,
+        parsed: res,
+        visualRotation: nextRot,
+        ...(prev.mode === 'upd' ? buildUpdState(res, doc) : {}),
+        ...(prev.mode === 'invoice' ? buildInvoiceState(res, doc) : {}),
+      }));
       setProgress(null);
     } catch (err) {
       setProgress(null);
@@ -287,32 +333,95 @@ export function ImportView({
   };
 
   const switchMode = (next: ImportMode) => {
-    setMode(next);
-    if (next === 'upd' && parsed && updRows.length === 0) {
-      hydrateUpdFromParsed(parsed);
-    } else if (next === 'invoice' && parsed && invRows.length === 0) {
-      hydrateInvoiceFromParsed(parsed);
-    }
-  };
-
-  const updateItem = (idx: number, patch: Partial<ParsedMemoItem>) => {
-    setParsed((prev) => {
-      if (!prev) return prev;
-      const items = prev.items.map((it, i) => (i === idx ? { ...it, ...patch } : it));
-      return { ...prev, items };
+    setDefaultMode(next);
+    if (!activeDoc) return;
+    patchActive((prev) => {
+      const updated: QueuedImportDoc = { ...prev, mode: next };
+      if (next === 'upd' && prev.updRows.length === 0) {
+        Object.assign(updated, buildUpdState(prev.parsed, doc));
+      } else if (next === 'invoice' && prev.invRows.length === 0) {
+        Object.assign(updated, buildInvoiceState(prev.parsed, doc));
+      }
+      return updated;
     });
   };
 
+  const removeFromQueue = (id: string) => {
+    setQueue((prev) => {
+      const next = prev.filter((q) => q.id !== id);
+      if (activeDocId === id) {
+        selectNextPending(next);
+      }
+      return next;
+    });
+  };
+
+  const updateMemoItem = (idx: number, patch: Partial<ParsedMemoItem>) => {
+    patchActive((prev) => ({
+      ...prev,
+      parsed: {
+        ...prev.parsed,
+        items: prev.parsed.items.map((it, i) => (i === idx ? { ...it, ...patch } : it)),
+      },
+    }));
+  };
+
   const updateUpdRow = (idx: number, patch: Partial<UpdRowState>) => {
-    setUpdRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+    patchActive((prev) => ({
+      ...prev,
+      updRows: prev.updRows.map((r, i) => (i === idx ? { ...r, ...patch } : r)),
+    }));
   };
 
   const updateInvRow = (idx: number, patch: Partial<InvoiceRowState>) => {
-    setInvRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+    patchActive((prev) => ({
+      ...prev,
+      invRows: prev.invRows.map((r, i) => (i === idx ? { ...r, ...patch } : r)),
+    }));
+  };
+
+  const rematchUpdRows = () => {
+    patchActive((prev) => ({
+      ...prev,
+      updRows: prev.updRows.map((row) => {
+        const candidates = matchUpdItemToVault(row, prev.updSeller, doc, prev.updBasis);
+        const best = candidates[0];
+        return {
+          ...row,
+          candidates,
+          matchedItemId: best && best.score >= 0.28 ? best.item.id : row.matchedItemId,
+        };
+      }),
+    }));
+  };
+
+  const rematchInvoiceRows = () => {
+    patchActive((prev) => ({
+      ...prev,
+      invRows: prev.invRows.map((row) => {
+        const candidates = matchInvoiceItemToVault(row, prev.invSeller, doc, prev.invNumber);
+        const best = candidates[0];
+        return {
+          ...row,
+          candidates,
+          matchedItemId: best && best.score >= 0.28 ? best.item.id : row.matchedItemId,
+        };
+      }),
+    }));
+  };
+
+  const markActiveDone = () => {
+    if (!activeDoc) return;
+    setQueue((prev) => {
+      const next = prev.map((q) => (q.id === activeDoc.id ? { ...q, status: 'done' as const } : q));
+      selectNextPending(next, activeDoc.id);
+      return next;
+    });
   };
 
   const saveParsedMemo = async () => {
-    if (!parsed) return;
+    if (!activeDoc) return;
+    const { parsed, attachScan, rawFileBytes, rawFileMime } = activeDoc;
     if (parsed.items.length === 0) {
       setError('Добавьте хотя бы одну позицию перед сохранением.');
       return;
@@ -379,11 +488,12 @@ export function ImportView({
     );
 
     onNotify(`СЗ ${parsed.memoNumber} (${parsed.items.length} поз.) сохранена`);
-    setParsed(null);
-    setRawFileBytes(null);
+    markActiveDone();
   };
 
   const applyUpdReceipt = async () => {
+    if (!activeDoc) return;
+    const { updRows, updDate, updNumber, updBasis } = activeDoc;
     const linked = updRows.filter((r) => r.matchedItemId);
     if (linked.length === 0) {
       setError('Привяжите хотя бы одну строку УПД к заявке из базы.');
@@ -392,12 +502,19 @@ export function ImportView({
 
     const ruDate = formatRuDate(updDate || todayIsoDate());
     const updLabel = `УПД № ${updNumber.trim() || 'б/н'} от ${ruDate}`;
-    const byItemId = new Map<string, { qty: number; amount: number; count: number }>();
+    const byItemId = new Map<string, { qty: number; amount: number; unitPrice?: number }>();
     for (const row of linked) {
-      const cur = byItemId.get(row.matchedItemId) ?? { qty: 0, amount: 0, count: 0 };
-      cur.qty += row.qty > 0 ? row.qty : 0;
-      cur.amount += row.totalAmount ?? 0;
-      cur.count += 1;
+      const cur = byItemId.get(row.matchedItemId) ?? { qty: 0, amount: 0 };
+      const rowQty = row.qty > 0 ? row.qty : 0;
+      const rowAmount =
+        row.totalAmount !== undefined
+          ? roundMoney(row.totalAmount)
+          : row.unitPrice !== undefined
+            ? roundMoney(row.unitPrice * rowQty)
+            : 0;
+      cur.qty += rowQty;
+      cur.amount = roundMoney(cur.amount + rowAmount);
+      if (row.unitPrice !== undefined) cur.unitPrice = roundMoney(row.unitPrice);
       byItemId.set(row.matchedItemId, cur);
     }
 
@@ -410,7 +527,7 @@ export function ImportView({
         items: prev.items.map((it) => {
           const rec = byItemId.get(it.id);
           if (!rec) return it;
-          const nextReceived = (it.receivedQty ?? 0) + rec.qty;
+          const nextReceived = Math.round(((it.receivedQty ?? 0) + rec.qty) * 1000) / 1000;
           const isFull = nextReceived >= it.qty;
           if (isFull) closedCount += 1;
           else partialCount += 1;
@@ -418,13 +535,22 @@ export function ImportView({
           const existingUpd = it.updNo ? `${it.updNo}; ${updLabel}` : updLabel;
           const basisIsSpec = /спецификация/i.test(updBasis);
           const basisIsInvoice = /сч[её]т/i.test(updBasis);
+          const totalAmount =
+            rec.amount > 0 ? roundMoney((it.totalAmount ?? 0) + rec.amount) : it.totalAmount;
+          const unitPriceVat =
+            rec.unitPrice !== undefined
+              ? roundMoney(rec.unitPrice)
+              : rec.qty > 0 && rec.amount > 0
+                ? roundMoney(rec.amount / rec.qty)
+                : it.unitPriceVat;
           return {
             ...it,
-            receivedQty: Math.round(nextReceived * 1000) / 1000,
+            receivedQty: nextReceived,
             status: isFull ? 'received' : 'partial_received',
             receivedDate: updDate || todayIsoDate(),
             updNo: existingUpd,
-            totalAmount: rec.amount > 0 ? Math.round(((it.totalAmount ?? 0) + rec.amount) * 100) / 100 : it.totalAmount,
+            unitPriceVat,
+            totalAmount,
             invoiceNo: !it.invoiceNo && basisIsInvoice ? updBasis : it.invoiceNo,
             contractSpec: !it.contractSpec && basisIsSpec ? updBasis : it.contractSpec,
             updatedAt: new Date().toISOString(),
@@ -441,12 +567,12 @@ export function ImportView({
     );
 
     onNotify(`Приход проведён (${updLabel}): закрыто ${closedCount}, частичных ${partialCount}`);
-    setParsed(null);
-    setRawFileBytes(null);
-    setUpdRows([]);
+    markActiveDone();
   };
 
   const applyInvoice = async () => {
+    if (!activeDoc) return;
+    const { invRows, invDate, invNumber, invSeller, invMarkPaid } = activeDoc;
     const linked = invRows.filter((r) => r.matchedItemId);
     if (linked.length === 0) {
       setError('Привяжите хотя бы одну строку счёта к заявке из базы.');
@@ -469,13 +595,13 @@ export function ImportView({
       const cur = byItemId.get(row.matchedItemId) ?? { totalAmount: 0, qty: 0 };
       const rowTotal =
         row.totalAmount !== undefined
-          ? row.totalAmount
+          ? roundMoney(row.totalAmount)
           : row.unitPrice !== undefined
-            ? Math.round(row.unitPrice * row.qty * 100) / 100
+            ? roundMoney(row.unitPrice * row.qty)
             : 0;
-      cur.totalAmount += rowTotal;
+      cur.totalAmount = roundMoney(cur.totalAmount + rowTotal);
       cur.qty += row.qty > 0 ? row.qty : 0;
-      if (row.unitPrice !== undefined) cur.unitPrice = row.unitPrice;
+      if (row.unitPrice !== undefined) cur.unitPrice = roundMoney(row.unitPrice);
       byItemId.set(row.matchedItemId, cur);
     }
 
@@ -486,13 +612,12 @@ export function ImportView({
         items: prev.items.map((it) => {
           const rec = byItemId.get(it.id);
           if (!rec) return it;
-          const totalAmount =
-            rec.totalAmount > 0 ? Math.round(rec.totalAmount * 100) / 100 : it.totalAmount;
+          const totalAmount = rec.totalAmount > 0 ? roundMoney(rec.totalAmount) : it.totalAmount;
           const unitPriceVat =
             rec.unitPrice !== undefined
-              ? rec.unitPrice
+              ? roundMoney(rec.unitPrice)
               : rec.qty > 0 && rec.totalAmount > 0
-                ? Math.round((rec.totalAmount / rec.qty) * 100) / 100
+                ? roundMoney(rec.totalAmount / rec.qty)
                 : it.unitPriceVat;
           return {
             ...it,
@@ -518,31 +643,36 @@ export function ImportView({
     onNotify(
       `Счёт проведён (${invLabel}): ${byItemId.size} поз. → ${invMarkPaid ? 'Оплачено' : 'Счёт получен'}`,
     );
-    setParsed(null);
-    setRawFileBytes(null);
-    setInvRows([]);
-    setInvMarkPaid(false);
+    markActiveDone();
   };
 
-  const parsedInvSum = invRows.reduce((acc, r) => acc + (r.totalAmount ?? 0), 0);
-  const invSumNum = Number(invTotal.replace(/\s+/g, '').replace(',', '.')) || parsedInvSum;
+  const updDocTotal = activeDoc
+    ? roundMoney(activeDoc.updRows.reduce((acc, r) => acc + (r.totalAmount ?? 0), 0))
+    : 0;
+  const invDocTotal = activeDoc
+    ? roundMoney(activeDoc.invRows.reduce((acc, r) => acc + (r.totalAmount ?? 0), 0))
+    : 0;
+  const invSumNum = activeDoc
+    ? roundMoney(Number(activeDoc.invTotal.replace(/\s+/g, '').replace(',', '.')) || invDocTotal)
+    : 0;
   const invExceedsLimit =
-    mode === 'invoice' && invSumNum > 0 && invSumNum > doc.limits.monthlyLimitRub;
+    activeDoc?.mode === 'invoice' && invSumNum > 0 && invSumNum > doc.limits.monthlyLimitRub;
 
-  const duplicates = parsed && mode === 'memo'
-    ? detectDuplicates(parsed.memoNumber, parsed.items, doc.memos, doc.items)
-    : [];
+  const duplicates =
+    activeDoc && activeDoc.mode === 'memo'
+      ? detectDuplicates(activeDoc.parsed.memoNumber, activeDoc.parsed.items, doc.memos, doc.items)
+      : [];
 
   return (
     <>
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div className="row-inline" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-          <div className="pill-tabs" role="tablist" aria-label="Режим импорта">
+          <div className="pill-tabs" role="tablist" aria-label="Тип документа">
             <button
               type="button"
               role="tab"
-              aria-selected={mode === 'memo'}
-              className={`pill-tab ${mode === 'memo' ? 'active' : ''}`}
+              aria-selected={currentMode === 'memo'}
+              className={`pill-tab ${currentMode === 'memo' ? 'active' : ''}`}
               onClick={() => switchMode('memo')}
             >
               <FileUp size={14} /> Служебная записка (СЗ)
@@ -550,8 +680,8 @@ export function ImportView({
             <button
               type="button"
               role="tab"
-              aria-selected={mode === 'invoice'}
-              className={`pill-tab ${mode === 'invoice' ? 'active' : ''}`}
+              aria-selected={currentMode === 'invoice'}
+              className={`pill-tab ${currentMode === 'invoice' ? 'active' : ''}`}
               onClick={() => switchMode('invoice')}
             >
               <Receipt size={14} /> Счёт на оплату
@@ -559,24 +689,21 @@ export function ImportView({
             <button
               type="button"
               role="tab"
-              aria-selected={mode === 'upd'}
-              className={`pill-tab ${mode === 'upd' ? 'active' : ''}`}
+              aria-selected={currentMode === 'upd'}
+              className={`pill-tab ${currentMode === 'upd' ? 'active' : ''}`}
               onClick={() => switchMode('upd')}
             >
               <FileCheck2 size={14} /> Приход по УПД
             </button>
           </div>
           <span className="muted" style={{ fontSize: 12 }}>
-            {mode === 'upd'
-              ? 'Загрузите скан или PDF УПД — позиции сами сопоставятся с открытыми заявками'
-              : mode === 'invoice'
-                ? 'Загрузите PDF или скан счёта — цены, суммы и статус подтянутся к заявкам'
-                : 'Загрузите СЗ (PDF/DOCX) или книгу Excel (.xlsx)'}
+            Тип документа определяется автоматически — можно кидать СЗ, счета и УПД сразу пачкой
           </span>
         </div>
 
         <div
           className={`dropzone ${dragOver ? 'over' : ''}`}
+          style={{ padding: activeDoc ? '18px 16px' : undefined }}
           onDragOver={(e) => {
             e.preventDefault();
             setDragOver(true);
@@ -584,39 +711,34 @@ export function ImportView({
           onDragLeave={() => setDragOver(false)}
           onDrop={onDrop}
         >
-          {mode === 'upd' ? (
-            <FileCheck2 size={32} color="var(--success)" />
-          ) : mode === 'invoice' ? (
-            <Receipt size={32} color="var(--warn)" />
-          ) : (
-            <FileUp size={32} color="var(--accent)" />
+          {!activeDoc && (
+            <>
+              {currentMode === 'upd' ? (
+                <FileCheck2 size={32} color="var(--success)" />
+              ) : currentMode === 'invoice' ? (
+                <Receipt size={32} color="var(--warn)" />
+              ) : (
+                <FileUp size={32} color="var(--accent)" />
+              )}
+              <div style={{ fontWeight: 700, fontSize: 15 }}>
+                Перетащите один или несколько файлов (PDF, DOCX, Excel)
+              </div>
+              <div className="muted" style={{ fontSize: 12.5, maxWidth: 640 }}>
+                100% локальная обработка в браузере (автоповорот сканов + оффлайн OCR rus+eng).
+                СЗ, счета и УПД автоматически определяются и добавляются в очередь.
+              </div>
+            </>
           )}
-          <div style={{ fontWeight: 700, fontSize: 15 }}>
-            {mode === 'upd'
-              ? 'Перетащите PDF или скан УПД для автоматического проведения прихода'
-              : mode === 'invoice'
-                ? 'Перетащите PDF или скан счёта на оплату для разбора и привязки к заявкам'
-                : 'Перетащите PDF-заявку (цифровую или скан), DOCX или книгу Excel (.xlsx)'}
-          </div>
-          <div className="muted" style={{ fontSize: 12.5, maxWidth: 620 }}>
-            100% локальная обработка в браузере (pdfjs-dist + оффлайн OCR rus+eng).
-            Ни один байт файлов не отправляется в интернет.
-          </div>
-          <div className="toolbar" style={{ marginTop: 6 }}>
+          <div className="toolbar" style={{ marginTop: activeDoc ? 0 : 6 }}>
             <label className="btn btn-primary" style={{ cursor: 'pointer' }}>
-              <FileUp size={15} />{' '}
-              {mode === 'upd'
-                ? 'Выбрать PDF УПД'
-                : mode === 'invoice'
-                  ? 'Выбрать PDF счёта'
-                  : 'Выбрать PDF / DOCX'}
+              <FolderPlus size={15} /> {activeDoc ? 'Добавить ещё файлы' : 'Выбрать файлы (PDF / DOCX)'}
               <input
                 type="file"
-                accept={mode === 'upd' || mode === 'invoice' ? '.pdf' : '.pdf,.docx'}
+                accept=".pdf,.docx,.xlsx,.xls"
+                multiple
                 style={{ display: 'none' }}
                 onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handleFile(f);
+                  if (e.target.files?.length) void handleFiles(e.target.files);
                   e.target.value = '';
                 }}
               />
@@ -628,8 +750,7 @@ export function ImportView({
                 accept=".xlsx,.xls"
                 style={{ display: 'none' }}
                 onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handleFile(f);
+                  if (e.target.files?.length) void handleFiles(e.target.files);
                   e.target.value = '';
                 }}
               />
@@ -657,20 +778,54 @@ export function ImportView({
         )}
       </div>
 
-      {parsed && (
+      {queue.length > 0 && (
+        <div className="queue-bar" role="list" aria-label="Очередь документов">
+          <span className="muted" style={{ fontSize: 11.5, fontWeight: 600, marginRight: 4 }}>
+            Очередь ({queue.filter((q) => q.status === 'done').length}/{queue.length}):
+          </span>
+          {queue.map((qd, idx) => (
+            <div
+              key={qd.id}
+              role="listitem"
+              className={`queue-pill ${activeDoc?.id === qd.id ? 'active' : ''} ${qd.status === 'done' ? 'done' : ''}`}
+              onClick={() => {
+                setActiveDocId(qd.id);
+                setDefaultMode(qd.mode);
+              }}
+              title={qd.fileName}
+            >
+              {qd.status === 'done' && <CheckCircle2 size={12} />}
+              <span>{formatQueuePillLabel(qd, idx)}</span>
+              <button
+                type="button"
+                className="queue-pill-close"
+                title="Убрать из очереди"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  removeFromQueue(qd.id);
+                }}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {activeDoc && (
         <div className="split-view">
           <ScanViewer
-            imageDataUrl={parsed.pages[activePageIdx]?.imageDataUrl}
-            rawText={parsed.pages[activePageIdx]?.rawText}
-            sourceType={parsed.sourceType}
-            pageCount={parsed.pages.length}
-            activePageIdx={activePageIdx}
-            canRotate={parsed.fileName.toLowerCase().endsWith('.pdf')}
-            onSelectPage={setActivePageIdx}
+            imageDataUrl={activeDoc.parsed.pages[activeDoc.activePageIdx]?.imageDataUrl}
+            rawText={activeDoc.parsed.pages[activeDoc.activePageIdx]?.rawText}
+            sourceType={activeDoc.parsed.sourceType}
+            pageCount={activeDoc.parsed.pages.length}
+            activePageIdx={activeDoc.activePageIdx}
+            canRotate={activeDoc.fileName.toLowerCase().endsWith('.pdf')}
+            onSelectPage={(idx) => patchActive((prev) => ({ ...prev, activePageIdx: idx }))}
             onRotate={(delta) => void reRunPdfOcrRotated(delta)}
           />
 
-          {mode === 'upd' ? (
+          {activeDoc.mode === 'upd' ? (
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="card-title">
                 <span>Приход по УПД</span>
@@ -684,8 +839,8 @@ export function ImportView({
                   <label className="field-label">№ УПД</label>
                   <input
                     className="input"
-                    value={updNumber}
-                    onChange={(e) => setUpdNumber(e.target.value)}
+                    value={activeDoc.updNumber}
+                    onChange={(e) => patchActive((p) => ({ ...p, updNumber: e.target.value }))}
                   />
                 </div>
                 <div className="field">
@@ -693,8 +848,8 @@ export function ImportView({
                   <input
                     className="input"
                     type="date"
-                    value={updDate}
-                    onChange={(e) => setUpdDate(e.target.value)}
+                    value={activeDoc.updDate}
+                    onChange={(e) => patchActive((p) => ({ ...p, updDate: e.target.value }))}
                   />
                 </div>
               </div>
@@ -704,25 +859,25 @@ export function ImportView({
                   <label className="field-label">Продавец</label>
                   <input
                     className="input"
-                    value={updSeller}
-                    onChange={(e) => setUpdSeller(e.target.value)}
+                    value={activeDoc.updSeller}
+                    onChange={(e) => patchActive((p) => ({ ...p, updSeller: e.target.value }))}
                   />
                 </div>
                 <div className="field">
                   <label className="field-label">Основание (Счёт / Спец.)</label>
                   <input
                     className="input"
-                    value={updBasis}
-                    onChange={(e) => setUpdBasis(e.target.value)}
+                    value={activeDoc.updBasis}
+                    onChange={(e) => patchActive((p) => ({ ...p, updBasis: e.target.value }))}
                   />
                 </div>
               </div>
 
-              {updRows.length > 0 && (() => {
-                const linkedCount = updRows.filter((r) => r.matchedItemId).length;
+              {activeDoc.updRows.length > 0 && (() => {
+                const linkedCount = activeDoc.updRows.filter((r) => r.matchedItemId).length;
                 const matchedMemos = [
                   ...new Set(
-                    updRows
+                    activeDoc.updRows
                       .map((r) => {
                         const it = openItems.find((x) => x.id === r.matchedItemId);
                         return it ? memoMap.get(it.memoId)?.number : undefined;
@@ -736,7 +891,7 @@ export function ImportView({
                     style={{ fontSize: 12.2, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
                   >
                     <span>
-                      <strong>Автосопоставление:</strong> привязано {linkedCount} из {updRows.length}
+                      <strong>Автосопоставление:</strong> привязано {linkedCount} из {activeDoc.updRows.length}
                       {matchedMemos.length > 0 ? ` · СЗ: ${matchedMemos.slice(0, 4).join(', ')}${matchedMemos.length > 4 ? '…' : ''}` : ''}
                     </span>
                     <button type="button" className="btn btn-sm" onClick={rematchUpdRows}>
@@ -746,7 +901,7 @@ export function ImportView({
                 );
               })()}
 
-              {updRows.length === 0 && (
+              {activeDoc.updRows.length === 0 && (
                 <div className="alert alert-warn" style={{ fontSize: 12.2 }}>
                   <AlertTriangle size={15} style={{ flexShrink: 0 }} />
                   <span>
@@ -762,14 +917,15 @@ export function ImportView({
                   <thead>
                     <tr>
                       <th>Товар в УПД</th>
-                      <th style={{ width: 68 }}>Кол-во</th>
-                      <th style={{ width: 92 }}>Сумма, ₽</th>
-                      <th style={{ width: 230 }}>Связать с заявкой</th>
+                      <th style={{ width: 64 }}>Кол-во</th>
+                      <th style={{ width: 88 }}>Цена, ₽</th>
+                      <th style={{ width: 96 }}>Сумма, ₽</th>
+                      <th style={{ width: 215 }}>Связать с заявкой</th>
                       <th style={{ width: 32 }} />
                     </tr>
                   </thead>
                   <tbody>
-                    {updRows.map((row, idx) => (
+                    {activeDoc.updRows.map((row, idx) => (
                       <tr key={idx}>
                         <td>
                           <input
@@ -794,7 +950,16 @@ export function ImportView({
                             step="any"
                             style={{ padding: '4px 6px', fontSize: 12 }}
                             value={row.qty}
-                            onChange={(e) => updateUpdRow(idx, { qty: Number(e.target.value) || 0 })}
+                            onChange={(e) => {
+                              const nextQty = Number(e.target.value) || 0;
+                              updateUpdRow(idx, {
+                                qty: nextQty,
+                                totalAmount:
+                                  row.unitPrice !== undefined
+                                    ? roundMoney(row.unitPrice * nextQty)
+                                    : row.totalAmount,
+                              });
+                            }}
                           />
                         </td>
                         <td>
@@ -802,14 +967,43 @@ export function ImportView({
                             className="input num"
                             type="number"
                             min="0"
-                            step="any"
+                            step="0.01"
+                            placeholder="0.00"
+                            style={{ padding: '4px 6px', fontSize: 12 }}
+                            value={row.unitPrice ?? ''}
+                            onChange={(e) => {
+                              const nextPrice =
+                                e.target.value === '' ? undefined : roundMoney(Number(e.target.value));
+                              updateUpdRow(idx, {
+                                unitPrice: nextPrice,
+                                totalAmount:
+                                  nextPrice !== undefined
+                                    ? roundMoney(nextPrice * row.qty)
+                                    : row.totalAmount,
+                              });
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            className="input num"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="0.00"
                             style={{ padding: '4px 6px', fontSize: 12 }}
                             value={row.totalAmount ?? ''}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const nextSum =
+                                e.target.value === '' ? undefined : roundMoney(Number(e.target.value));
                               updateUpdRow(idx, {
-                                totalAmount: e.target.value === '' ? undefined : Number(e.target.value),
-                              })
-                            }
+                                totalAmount: nextSum,
+                                unitPrice:
+                                  nextSum !== undefined && row.qty > 0
+                                    ? roundMoney(nextSum / row.qty)
+                                    : row.unitPrice,
+                              });
+                            }}
                           />
                         </td>
                         <td>
@@ -829,7 +1023,7 @@ export function ImportView({
                                     <optgroup label="Рекомендуемые совпадения">
                                       {row.candidates.map((c) => (
                                         <option key={c.item.id} value={c.item.id}>
-                                          ★ {Math.round(c.score * 100)}% · {c.memoNumber} · {c.item.name.slice(0, 24)}
+                                          ★ {Math.round(c.score * 100)}% · {c.memoNumber} · {c.item.name.slice(0, 22)}
                                           {c.item.size ? ` (р.${c.item.size})` : ''} ({c.reason})
                                         </option>
                                       ))}
@@ -842,7 +1036,7 @@ export function ImportView({
                                         const m = memoMap.get(it.memoId);
                                         return (
                                           <option key={it.id} value={it.id}>
-                                            {m?.number ?? 'б/н'} · {it.name.slice(0, 28)}
+                                            {m?.number ?? 'б/н'} · {it.name.slice(0, 26)}
                                             {it.size ? ` (р.${it.size})` : ''} · {it.receivedQty ?? 0}/{it.qty}
                                           </option>
                                         );
@@ -862,7 +1056,12 @@ export function ImportView({
                           <button
                             className="btn btn-sm"
                             style={{ padding: '3px 5px', color: 'var(--danger)' }}
-                            onClick={() => setUpdRows((prev) => prev.filter((_, i) => i !== idx))}
+                            onClick={() =>
+                              patchActive((p) => ({
+                                ...p,
+                                updRows: p.updRows.filter((_, i) => i !== idx),
+                              }))
+                            }
                           >
                             <Trash2 size={13} />
                           </button>
@@ -870,6 +1069,17 @@ export function ImportView({
                       </tr>
                     ))}
                   </tbody>
+                  <tfoot>
+                    <tr>
+                      <td colSpan={3} style={{ textAlign: 'right', fontWeight: 700 }}>
+                        Итого по документу:
+                      </td>
+                      <td className="num" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                        {formatRub(updDocTotal)}
+                      </td>
+                      <td colSpan={2} />
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
 
@@ -877,16 +1087,19 @@ export function ImportView({
                 className="btn btn-sm"
                 style={{ alignSelf: 'flex-start' }}
                 onClick={() =>
-                  setUpdRows((prev) => [
-                    ...prev,
-                    { name: '', size: '', unit: 'шт.', qty: 1, matchedItemId: '', candidates: [] },
-                  ])
+                  patchActive((p) => ({
+                    ...p,
+                    updRows: [
+                      ...p.updRows,
+                      { name: '', size: '', unit: 'шт.', qty: 1, matchedItemId: '', candidates: [] },
+                    ],
+                  }))
                 }
               >
                 <Plus size={14} /> Добавить строку УПД
               </button>
             </div>
-          ) : mode === 'invoice' ? (
+          ) : activeDoc.mode === 'invoice' ? (
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="card-title">
                 <span>Счёт на оплату</span>
@@ -900,8 +1113,8 @@ export function ImportView({
                   <label className="field-label">№ счёта</label>
                   <input
                     className="input"
-                    value={invNumber}
-                    onChange={(e) => setInvNumber(e.target.value)}
+                    value={activeDoc.invNumber}
+                    onChange={(e) => patchActive((p) => ({ ...p, invNumber: e.target.value }))}
                   />
                 </div>
                 <div className="field">
@@ -909,8 +1122,8 @@ export function ImportView({
                   <input
                     className="input"
                     type="date"
-                    value={invDate}
-                    onChange={(e) => setInvDate(e.target.value)}
+                    value={activeDoc.invDate}
+                    onChange={(e) => patchActive((p) => ({ ...p, invDate: e.target.value }))}
                   />
                 </div>
               </div>
@@ -920,8 +1133,8 @@ export function ImportView({
                   <label className="field-label">Поставщик</label>
                   <input
                     className="input"
-                    value={invSeller}
-                    onChange={(e) => setInvSeller(e.target.value)}
+                    value={activeDoc.invSeller}
+                    onChange={(e) => patchActive((p) => ({ ...p, invSeller: e.target.value }))}
                   />
                 </div>
                 <div className="field">
@@ -930,9 +1143,10 @@ export function ImportView({
                     className="input num"
                     type="number"
                     min="0"
-                    step="any"
-                    value={invTotal}
-                    onChange={(e) => setInvTotal(e.target.value)}
+                    step="0.01"
+                    placeholder="0.00"
+                    value={activeDoc.invTotal}
+                    onChange={(e) => patchActive((p) => ({ ...p, invTotal: e.target.value }))}
                   />
                 </div>
               </div>
@@ -941,9 +1155,8 @@ export function ImportView({
                 <div className="alert alert-warn" style={{ fontSize: 12.2 }}>
                   <AlertTriangle size={15} style={{ flexShrink: 0 }} />
                   <span>
-                    Сумма счёта ({invSumNum.toLocaleString('ru-RU')} ₽) превышает месячный лимит (
-                    {doc.limits.monthlyLimitRub.toLocaleString('ru-RU')} ₽). Проверьте в разделе
-                    «Лимит и спец.».
+                    Сумма счёта ({formatRub(invSumNum)}) превышает месячный лимит (
+                    {formatRub(doc.limits.monthlyLimitRub)}). Проверьте в разделе «Лимит и спец.».
                   </span>
                 </div>
               )}
@@ -951,17 +1164,17 @@ export function ImportView({
               <label className="row-inline" style={{ fontSize: 12.5 }}>
                 <input
                   type="checkbox"
-                  checked={invMarkPaid}
-                  onChange={(e) => setInvMarkPaid(e.target.checked)}
+                  checked={activeDoc.invMarkPaid}
+                  onChange={(e) => patchActive((p) => ({ ...p, invMarkPaid: e.target.checked }))}
                 />
                 <span>Сразу отметить оплаченным</span>
               </label>
 
-              {invRows.length > 0 && (() => {
-                const linkedCount = invRows.filter((r) => r.matchedItemId).length;
+              {activeDoc.invRows.length > 0 && (() => {
+                const linkedCount = activeDoc.invRows.filter((r) => r.matchedItemId).length;
                 const matchedMemos = [
                   ...new Set(
-                    invRows
+                    activeDoc.invRows
                       .map((r) => {
                         const it = openItems.find((x) => x.id === r.matchedItemId);
                         return it ? memoMap.get(it.memoId)?.number : undefined;
@@ -975,7 +1188,7 @@ export function ImportView({
                     style={{ fontSize: 12.2, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
                   >
                     <span>
-                      <strong>Автосопоставление:</strong> привязано {linkedCount} из {invRows.length}
+                      <strong>Автосопоставление:</strong> привязано {linkedCount} из {activeDoc.invRows.length}
                       {matchedMemos.length > 0 ? ` · СЗ: ${matchedMemos.slice(0, 4).join(', ')}${matchedMemos.length > 4 ? '…' : ''}` : ''}
                     </span>
                     <button type="button" className="btn btn-sm" onClick={rematchInvoiceRows}>
@@ -985,7 +1198,7 @@ export function ImportView({
                 );
               })()}
 
-              {invRows.length === 0 && (
+              {activeDoc.invRows.length === 0 && (
                 <div className="alert alert-warn" style={{ fontSize: 12.2 }}>
                   <AlertTriangle size={15} style={{ flexShrink: 0 }} />
                   <span>
@@ -1002,14 +1215,14 @@ export function ImportView({
                     <tr>
                       <th>Товар в счёте</th>
                       <th style={{ width: 64 }}>Кол-во</th>
-                      <th style={{ width: 82 }}>Цена, ₽</th>
-                      <th style={{ width: 88 }}>Сумма, ₽</th>
-                      <th style={{ width: 220 }}>Связать с заявкой</th>
+                      <th style={{ width: 88 }}>Цена, ₽</th>
+                      <th style={{ width: 96 }}>Сумма, ₽</th>
+                      <th style={{ width: 215 }}>Связать с заявкой</th>
                       <th style={{ width: 32 }} />
                     </tr>
                   </thead>
                   <tbody>
-                    {invRows.map((row, idx) => (
+                    {activeDoc.invRows.map((row, idx) => (
                       <tr key={idx}>
                         <td>
                           <input
@@ -1040,7 +1253,7 @@ export function ImportView({
                                 qty: nextQty,
                                 totalAmount:
                                   row.unitPrice !== undefined
-                                    ? Math.round(row.unitPrice * nextQty * 100) / 100
+                                    ? roundMoney(row.unitPrice * nextQty)
                                     : row.totalAmount,
                               });
                             }}
@@ -1051,17 +1264,18 @@ export function ImportView({
                             className="input num"
                             type="number"
                             min="0"
-                            step="any"
+                            step="0.01"
+                            placeholder="0.00"
                             style={{ padding: '4px 6px', fontSize: 12 }}
                             value={row.unitPrice ?? ''}
                             onChange={(e) => {
                               const nextPrice =
-                                e.target.value === '' ? undefined : Number(e.target.value);
+                                e.target.value === '' ? undefined : roundMoney(Number(e.target.value));
                               updateInvRow(idx, {
                                 unitPrice: nextPrice,
                                 totalAmount:
                                   nextPrice !== undefined
-                                    ? Math.round(nextPrice * row.qty * 100) / 100
+                                    ? roundMoney(nextPrice * row.qty)
                                     : row.totalAmount,
                               });
                             }}
@@ -1072,15 +1286,21 @@ export function ImportView({
                             className="input num"
                             type="number"
                             min="0"
-                            step="any"
+                            step="0.01"
+                            placeholder="0.00"
                             style={{ padding: '4px 6px', fontSize: 12 }}
                             value={row.totalAmount ?? ''}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const nextSum =
+                                e.target.value === '' ? undefined : roundMoney(Number(e.target.value));
                               updateInvRow(idx, {
-                                totalAmount:
-                                  e.target.value === '' ? undefined : Number(e.target.value),
-                              })
-                            }
+                                totalAmount: nextSum,
+                                unitPrice:
+                                  nextSum !== undefined && row.qty > 0
+                                    ? roundMoney(nextSum / row.qty)
+                                    : row.unitPrice,
+                              });
+                            }}
                           />
                         </td>
                         <td>
@@ -1100,7 +1320,7 @@ export function ImportView({
                                     <optgroup label="Рекомендуемые совпадения">
                                       {row.candidates.map((c) => (
                                         <option key={c.item.id} value={c.item.id}>
-                                          ★ {Math.round(c.score * 100)}% · {c.memoNumber} · {c.item.name.slice(0, 24)}
+                                          ★ {Math.round(c.score * 100)}% · {c.memoNumber} · {c.item.name.slice(0, 22)}
                                           {c.item.size ? ` (р.${c.item.size})` : ''} ({c.reason})
                                         </option>
                                       ))}
@@ -1113,7 +1333,7 @@ export function ImportView({
                                         const m = memoMap.get(it.memoId);
                                         return (
                                           <option key={it.id} value={it.id}>
-                                            {m?.number ?? 'б/н'} · {it.name.slice(0, 28)}
+                                            {m?.number ?? 'б/н'} · {it.name.slice(0, 26)}
                                             {it.size ? ` (р.${it.size})` : ''} · {it.qty} {it.unit}
                                           </option>
                                         );
@@ -1133,7 +1353,12 @@ export function ImportView({
                           <button
                             className="btn btn-sm"
                             style={{ padding: '3px 5px', color: 'var(--danger)' }}
-                            onClick={() => setInvRows((prev) => prev.filter((_, i) => i !== idx))}
+                            onClick={() =>
+                              patchActive((p) => ({
+                                ...p,
+                                invRows: p.invRows.filter((_, i) => i !== idx),
+                              }))
+                            }
                           >
                             <Trash2 size={13} />
                           </button>
@@ -1141,6 +1366,17 @@ export function ImportView({
                       </tr>
                     ))}
                   </tbody>
+                  <tfoot>
+                    <tr>
+                      <td colSpan={3} style={{ textAlign: 'right', fontWeight: 700 }}>
+                        Итого по документу:
+                      </td>
+                      <td className="num" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                        {formatRub(invDocTotal)}
+                      </td>
+                      <td colSpan={2} />
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
 
@@ -1148,10 +1384,13 @@ export function ImportView({
                 className="btn btn-sm"
                 style={{ alignSelf: 'flex-start' }}
                 onClick={() =>
-                  setInvRows((prev) => [
-                    ...prev,
-                    { name: '', size: '', unit: 'шт.', qty: 1, matchedItemId: '', candidates: [] },
-                  ])
+                  patchActive((p) => ({
+                    ...p,
+                    invRows: [
+                      ...p.invRows,
+                      { name: '', size: '', unit: 'шт.', qty: 1, matchedItemId: '', candidates: [] },
+                    ],
+                  }))
                 }
               >
                 <Plus size={14} /> Добавить строку счёта
@@ -1166,7 +1405,7 @@ export function ImportView({
                 </button>
               </div>
 
-              {parsed.anomalies.map((a, i) => (
+              {activeDoc.parsed.anomalies.map((a, i) => (
                 <div key={i} className="alert alert-warn" style={{ fontSize: 12.2 }}>
                   <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
                   <span>{a}</span>
@@ -1185,8 +1424,13 @@ export function ImportView({
                   <label className="field-label">Номер СЗ</label>
                   <input
                     className="input"
-                    value={parsed.memoNumber}
-                    onChange={(e) => setParsed({ ...parsed, memoNumber: e.target.value })}
+                    value={activeDoc.parsed.memoNumber}
+                    onChange={(e) =>
+                      patchActive((p) => ({
+                        ...p,
+                        parsed: { ...p.parsed, memoNumber: e.target.value },
+                      }))
+                    }
                   />
                 </div>
                 <div className="field">
@@ -1194,16 +1438,26 @@ export function ImportView({
                   <input
                     className="input"
                     type="date"
-                    value={parsed.memoDate ?? ''}
-                    onChange={(e) => setParsed({ ...parsed, memoDate: e.target.value })}
+                    value={activeDoc.parsed.memoDate ?? ''}
+                    onChange={(e) =>
+                      patchActive((p) => ({
+                        ...p,
+                        parsed: { ...p.parsed, memoDate: e.target.value },
+                      }))
+                    }
                   />
                 </div>
                 <div className="field">
                   <label className="field-label">Подразделение</label>
                   <input
                     className="input"
-                    value={parsed.department}
-                    onChange={(e) => setParsed({ ...parsed, department: e.target.value })}
+                    value={activeDoc.parsed.department}
+                    onChange={(e) =>
+                      patchActive((p) => ({
+                        ...p,
+                        parsed: { ...p.parsed, department: e.target.value },
+                      }))
+                    }
                   />
                 </div>
               </div>
@@ -1211,8 +1465,8 @@ export function ImportView({
               <label className="row-inline" style={{ fontSize: 12.5 }}>
                 <input
                   type="checkbox"
-                  checked={attachScan}
-                  onChange={(e) => setAttachScan(e.target.checked)}
+                  checked={activeDoc.attachScan}
+                  onChange={(e) => patchActive((p) => ({ ...p, attachScan: e.target.checked }))}
                 />
                 <span>Прикрепить исходный файл к заявке (хранится локально в зашифрованном виде)</span>
               </label>
@@ -1230,7 +1484,7 @@ export function ImportView({
                     </tr>
                   </thead>
                   <tbody>
-                    {parsed.items.map((it, idx) => {
+                    {activeDoc.parsed.items.map((it, idx) => {
                       const match = matchSupplierForItem(it.name, doc.rules);
                       const supName = match.autoSupplierId
                         ? doc.suppliers.find((s) => s.id === match.autoSupplierId)?.name ?? ''
@@ -1242,7 +1496,7 @@ export function ImportView({
                               className="input"
                               style={{ padding: '4px 6px' }}
                               value={it.name}
-                              onChange={(e) => updateItem(idx, { name: e.target.value })}
+                              onChange={(e) => updateMemoItem(idx, { name: e.target.value })}
                             />
                           </td>
                           <td>
@@ -1250,7 +1504,7 @@ export function ImportView({
                               className="input"
                               style={{ padding: '4px 6px' }}
                               value={it.size ?? ''}
-                              onChange={(e) => updateItem(idx, { size: e.target.value })}
+                              onChange={(e) => updateMemoItem(idx, { size: e.target.value })}
                             />
                           </td>
                           <td>
@@ -1261,7 +1515,7 @@ export function ImportView({
                               step="any"
                               style={{ padding: '4px 6px' }}
                               value={it.qty}
-                              onChange={(e) => updateItem(idx, { qty: Number(e.target.value) || 1 })}
+                              onChange={(e) => updateMemoItem(idx, { qty: Number(e.target.value) || 1 })}
                             />
                           </td>
                           <td>
@@ -1269,7 +1523,7 @@ export function ImportView({
                               className="select"
                               style={{ padding: '4px 6px' }}
                               value={it.unit}
-                              onChange={(e) => updateItem(idx, { unit: e.target.value })}
+                              onChange={(e) => updateMemoItem(idx, { unit: e.target.value })}
                             >
                               {UNIT_OPTIONS.map((u) => (
                                 <option key={u} value={u}>
@@ -1288,10 +1542,13 @@ export function ImportView({
                               className="btn btn-sm"
                               style={{ padding: '3px 5px', color: 'var(--danger)' }}
                               onClick={() =>
-                                setParsed({
-                                  ...parsed,
-                                  items: parsed.items.filter((_, i) => i !== idx),
-                                })
+                                patchActive((p) => ({
+                                  ...p,
+                                  parsed: {
+                                    ...p.parsed,
+                                    items: p.parsed.items.filter((_, i) => i !== idx),
+                                  },
+                                }))
                               }
                             >
                               <Trash2 size={13} />
@@ -1308,13 +1565,16 @@ export function ImportView({
                 className="btn btn-sm"
                 style={{ alignSelf: 'flex-start' }}
                 onClick={() =>
-                  setParsed({
-                    ...parsed,
-                    items: [
-                      ...parsed.items,
-                      { name: '', size: '', qty: 1, unit: 'шт.', confidence: 100 },
-                    ],
-                  })
+                  patchActive((p) => ({
+                    ...p,
+                    parsed: {
+                      ...p.parsed,
+                      items: [
+                        ...p.parsed.items,
+                        { name: '', size: '', qty: 1, unit: 'шт.', confidence: 100 },
+                      ],
+                    },
+                  }))
                 }
               >
                 <Plus size={14} /> Добавить строку вручную

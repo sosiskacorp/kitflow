@@ -1,4 +1,4 @@
-import type { LimitSettings, LineItem, Supplier } from '../domain/schema';
+import { formatMoney, roundMoney, type LimitSettings, type LineItem, type Supplier } from '../domain/schema';
 
 export type InvoiceFormType = 'without_contract' | 'contract_spec' | 'unspecified';
 
@@ -84,7 +84,7 @@ export function buildLimitReport(
     if (y !== year || mIdx < 0 || mIdx > 11) continue;
 
     if (form === 'without_contract') {
-      totalWithoutContractByMonth[mIdx] += amount;
+      totalWithoutContractByMonth[mIdx] = roundMoney(totalWithoutContractByMonth[mIdx] + amount);
       const supId = it.supplierId || 'unknown';
       const existing =
         rowMap.get(supId) ??
@@ -94,11 +94,11 @@ export function buildLimitReport(
           months: new Array<number>(12).fill(0),
           yearTotal: 0,
         } satisfies MonthlyLimitMatrixRow);
-      existing.months[mIdx] += amount;
-      existing.yearTotal += amount;
+      existing.months[mIdx] = roundMoney(existing.months[mIdx] + amount);
+      existing.yearTotal = roundMoney(existing.yearTotal + amount);
       rowMap.set(supId, existing);
     } else if (form === 'contract_spec') {
-      totalContractByMonth[mIdx] += amount;
+      totalContractByMonth[mIdx] = roundMoney(totalContractByMonth[mIdx] + amount);
     }
   }
 
@@ -140,12 +140,12 @@ export function evaluateInvoiceLimit(params: {
     const iso = parseInvoiceDateIso(it.invoiceNo, it.requestedDate || it.paidDate || it.receivedDate);
     if (!iso) continue;
     if (Number(iso.slice(0, 4)) === targetYear && Number(iso.slice(5, 7)) - 1 === targetMonth) {
-      usedInMonthRub += it.totalAmount;
+      usedInMonthRub = roundMoney(usedInMonthRub + it.totalAmount);
     }
   }
 
-  const remainingBeforeRub = settings.monthlyLimitRub - usedInMonthRub;
-  const remainingAfterRub = remainingBeforeRub - Math.max(amountRub, 0);
+  const remainingBeforeRub = roundMoney(settings.monthlyLimitRub - usedInMonthRub);
+  const remainingAfterRub = roundMoney(remainingBeforeRub - Math.max(amountRub, 0));
   const shareAfter = (usedInMonthRub + Math.max(amountRub, 0)) / settings.monthlyLimitRub;
 
   if (!amountRub || amountRub <= 0) {
@@ -166,11 +166,11 @@ export function evaluateInvoiceLimit(params: {
       remainingAfterRub,
       shareAfter,
       verdict: 'without_contract',
-      message: `СЧЁТ БЕЗ ДОГОВОРА — укладывается в лимит (после счёта останется ${Math.round(remainingAfterRub).toLocaleString('ru-RU')} ₽).`,
+      message: `СЧЁТ БЕЗ ДОГОВОРА — укладывается в лимит (после счёта останется ${formatMoney(remainingAfterRub)} ₽).`,
     };
   }
 
-  const over = Math.round(-remainingAfterRub).toLocaleString('ru-RU');
+  const over = formatMoney(-remainingAfterRub);
   if (supplier?.hasContract) {
     const cName = supplier.contractNo || 'действующему договору';
     return {
