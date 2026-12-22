@@ -641,14 +641,10 @@ export function RequestsView({
                             <button
                               type="button"
                               className="item-title-btn"
-                              title="Открыть карточку товара (фото, описание, № HD)"
+                              title="Открыть карточку товара (описание, ГОСТ, ссылка, № HD)"
                               onClick={() => setDrawerItem(it)}
                             >
-                              {card?.imageDataUrl ? (
-                                <img src={card.imageDataUrl} alt="" className="thumb-mini" />
-                              ) : card ? (
-                                <Package size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-                              ) : null}
+                              {card && <Package size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />}
                               <span>{it.name}</span>
                             </button>
                             {card?.sourceUrl && /^https?:\/\//i.test(card.sourceUrl) && (

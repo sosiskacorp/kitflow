@@ -196,7 +196,7 @@ export function App() {
             <span className="nav-label-full">Выйти</span>
           </button>
           <div className="muted sidebar-version" style={{ fontSize: 10.5, padding: '2px 12px 0' }}>
-            KitFlow v1.10.0
+            KitFlow v1.10.1
           </div>
         </div>
       </aside>
@@ -381,7 +381,7 @@ export function App() {
                 <img src="./favicon.svg" alt="" width={24} height={24} />
                 <strong style={{ fontSize: 15 }}>KitFlow</strong>
                 <span className="muted" style={{ fontSize: 11 }}>
-                  v1.10.0
+                  v1.10.1
                 </span>
               </div>
               <button

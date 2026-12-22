@@ -3,8 +3,6 @@ import {
   Bookmark,
   ClipboardPaste,
   ExternalLink,
-  ImagePlus,
-  Package,
   Save,
   Search,
   Trash2,
@@ -12,7 +10,6 @@ import {
 } from 'lucide-react';
 import {
   buildSupplierBookmarklet,
-  compressImageBlob,
   computeProductCardId,
   normalizeProductName,
   parseClippedProduct,
@@ -45,7 +42,6 @@ export function ProductCardDrawer({
   const [sourceUrl, setSourceUrl] = useState(existingCard?.sourceUrl ?? '');
   const [description, setDescription] = useState(existingCard?.description ?? '');
   const [specs, setSpecs] = useState(existingCard?.specs ?? '');
-  const [imageDataUrl, setImageDataUrl] = useState(existingCard?.imageDataUrl ?? '');
   const [saving, setSaving] = useState(false);
 
   const bookmarkletCode = buildSupplierBookmarklet();
@@ -57,31 +53,6 @@ export function ProductCardDrawer({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-
-  const handleImageFile = async (blob: Blob) => {
-    try {
-      const compressed = await compressImageBlob(blob, 480, 0.78);
-      setImageDataUrl(compressed);
-      onNotify('Изображение сжато и добавлено в карточку');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Не удалось обработать изображение');
-    }
-  };
-
-  const handlePaste = (e: React.ClipboardEvent) => {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    for (const clip of Array.from(items)) {
-      if (clip.type.startsWith('image/')) {
-        const blob = clip.getAsFile();
-        if (blob) {
-          e.preventDefault();
-          void handleImageFile(blob);
-          return;
-        }
-      }
-    }
-  };
 
   const handlePasteFromBookmarklet = async () => {
     try {
@@ -96,7 +67,6 @@ export function ProductCardDrawer({
       if (parsed.description) setDescription(parsed.description);
       if (parsed.specs) setSpecs(parsed.specs);
       if (parsed.sourceUrl) setSourceUrl(parsed.sourceUrl);
-      if (parsed.imageDataUrl) setImageDataUrl(parsed.imageDataUrl);
       onNotify('Данные со страницы поставщика подставлены!');
     } catch {
       onNotify('Разрешите доступ к буферу обмена или вставьте через Ctrl+V');
@@ -129,7 +99,7 @@ export function ProductCardDrawer({
         description: description.trim() || undefined,
         specs: specs.trim() || undefined,
         sourceUrl: sourceUrl.trim() || undefined,
-        imageDataUrl: imageDataUrl.trim() || undefined,
+        imageDataUrl: undefined,
         updatedAt: new Date().toISOString(),
       };
       await onSaveCard(card);
@@ -146,7 +116,6 @@ export function ProductCardDrawer({
       <div
         className="drawer-panel"
         onClick={(e) => e.stopPropagation()}
-        onPaste={handlePaste}
         role="dialog"
         aria-label="Карточка товара"
       >
@@ -176,68 +145,6 @@ export function ProductCardDrawer({
               onChange={(e) => setTicketNo(e.target.value)}
               placeholder="Например: HD-12345 или 45892"
             />
-          </div>
-
-          <div className="paste-zone" style={{ flexDirection: 'column', gap: 10, alignItems: 'stretch' }}>
-            {imageDataUrl ? (
-              <>
-                <div className="card-hero-wrap">
-                  <img src={imageDataUrl} alt={displayName} />
-                </div>
-                <div className="row-inline" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-                  <span className="muted" style={{ fontSize: 11.5 }}>
-                    Общее фото для всех размеров этого товара
-                  </span>
-                  <div className="toolbar">
-                    <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
-                      <ImagePlus size={13} /> Заменить
-                      <input
-                        type="file"
-                        accept="image/*"
-                        style={{ display: 'none' }}
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) void handleImageFile(f);
-                        }}
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      style={{ color: 'var(--danger)' }}
-                      onClick={() => setImageDataUrl('')}
-                    >
-                      Убрать
-                    </button>
-                  </div>
-                </div>
-              </>
-            ) : (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, width: '100%' }}>
-                <div className="thumb-empty">
-                  <Package size={24} />
-                </div>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>Фото товара</div>
-                  <div className="muted" style={{ fontSize: 11.5 }}>
-                    Скопируйте картинку с сайта поставщика и нажмите <strong>Ctrl+V</strong> прямо
-                    сюда — или выберите файл.
-                  </div>
-                </div>
-                <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
-                  <ImagePlus size={14} /> Файл
-                  <input
-                    type="file"
-                    accept="image/*"
-                    style={{ display: 'none' }}
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void handleImageFile(f);
-                    }}
-                  />
-                </label>
-              </div>
-            )}
           </div>
 
           <div className="toolbar">

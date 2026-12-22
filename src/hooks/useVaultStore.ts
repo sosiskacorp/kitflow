@@ -798,7 +798,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
           description: raw.description ? String(raw.description).trim() : undefined,
           specs: raw.specs ? String(raw.specs).trim() : undefined,
           sourceUrl: raw.sourceUrl ? String(raw.sourceUrl).trim() : undefined,
-          imageDataUrl: raw.imageDataUrl ? String(raw.imageDataUrl).trim() : undefined,
+          imageDataUrl: undefined,
           updatedAt: now,
         };
         const env = await storage.saveCard(dek, card);
