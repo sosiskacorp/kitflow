@@ -317,6 +317,92 @@ describe('Cloud Sync & Merge Core', () => {
     expect(findMemoByNumber(normalized.memos, 'б/н')).toBeUndefined();
   });
 
+  it('удалённая на устройстве A позиция не возвращается после слияния с копией устройства B', () => {
+    const memo: RequestMemo = {
+      id: 'memo-1',
+      number: 'СЗ-500',
+      department: '',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    };
+    const makeItem = (id: string, name: string): LineItem => ({
+      id,
+      memoId: memo.id,
+      status: 'to_order',
+      name,
+      qty: 1,
+      unit: 'шт.',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    });
+    const deletedItem = makeItem('item-deleted', 'Бумага А4');
+    const keptItem = makeItem('item-kept', 'Картридж HP');
+
+    const deviceB: VaultDocument = {
+      ...createEmptyVault(),
+      updatedAt: '2026-12-22T10:00:00.000Z',
+      memos: [memo],
+      items: [deletedItem, keptItem],
+    };
+    const deviceA: VaultDocument = {
+      ...createEmptyVault(),
+      updatedAt: '2026-12-22T11:00:00.000Z',
+      memos: [memo],
+      items: [keptItem],
+      tombstones: [{ id: deletedItem.id, kind: 'item', deletedAt: '2026-12-22T11:00:00.000Z' }],
+    };
+
+    const merged = mergeVaultDocuments(deviceA, deviceB);
+    expect(merged.items.map((it) => it.id)).toEqual([keptItem.id]);
+    expect(merged.tombstones).toEqual([
+      { id: deletedItem.id, kind: 'item', deletedAt: '2026-12-22T11:00:00.000Z' },
+    ]);
+
+    // И в обратном порядке слияния удалённая позиция тоже не возвращается.
+    const mergedReverse = mergeVaultDocuments(deviceB, deviceA);
+    expect(mergedReverse.items.map((it) => it.id)).toEqual([keptItem.id]);
+  });
+
+  it('удалённые правила и поставщики не возвращаются, старые надгробия чистятся', () => {
+    const base = createDemoVault();
+    const supplierId = base.suppliers[0].id;
+    const ruleId = base.rules[0].id;
+
+    const deviceB: VaultDocument = { ...base, updatedAt: '2026-12-21T11:00:00.000Z' };
+    const deviceA: VaultDocument = {
+      ...base,
+      updatedAt: '2026-12-22T11:00:00.000Z',
+      suppliers: base.suppliers.filter((s) => s.id !== supplierId),
+      rules: base.rules.filter((r) => r.id !== ruleId),
+      tombstones: [
+        { id: supplierId, kind: 'supplier', deletedAt: '2026-12-22T11:00:00.000Z' },
+        { id: ruleId, kind: 'rule', deletedAt: '2026-12-22T11:00:00.000Z' },
+      ],
+    };
+
+    const merged = mergeVaultDocuments(deviceA, deviceB);
+    expect(merged.suppliers.some((s) => s.id === supplierId)).toBe(false);
+    expect(merged.rules.some((r) => r.id === ruleId)).toBe(false);
+    expect(merged.tombstones).toHaveLength(2);
+
+    // Надгробия старше 180 дней отбрасываются.
+    const stale: VaultDocument = {
+      ...deviceB,
+      updatedAt: '2026-12-22T11:00:00.000Z',
+      tombstones: [{ id: 'old-item', kind: 'item', deletedAt: '2020-01-01T00:00:00.000Z' }],
+    };
+    expect(mergeVaultDocuments(stale, deviceB).tombstones).toHaveLength(0);
+  });
+
+  it('старый документ без списка надгробий загружается и сливается без ошибок', () => {
+    const legacy = { ...createEmptyVault(), updatedAt: '2026-12-21T11:00:00.000Z' } as Partial<
+      VaultDocument
+    >;
+    delete legacy.tombstones;
+    const merged = mergeVaultDocuments(legacy as VaultDocument, createEmptyVault());
+    expect(merged.tombstones).toEqual([]);
+  });
+
   it('round-trips helpdesk ticketNo through XLSX export/import', async () => {
     const demo = createDemoVault();
     demo.items[0] = { ...demo.items[0], ticketNo: 'HD-77441' };

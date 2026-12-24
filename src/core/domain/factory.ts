@@ -9,6 +9,7 @@ export function createEmptyVault(year = new Date().getFullYear()): VaultDocument
     items: [],
     suppliers: [],
     rules: [],
+    tombstones: [],
     signature: {
       organization: 'Ваша организация',
       fullName: '',
@@ -119,6 +120,7 @@ export function createDemoVault(): VaultDocument {
         hint: 'Сначала проверить складские остатки',
       },
     ],
+    tombstones: [],
     memos: [
       {
         id: 'memo-demo-1',

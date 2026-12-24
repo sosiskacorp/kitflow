@@ -1,4 +1,48 @@
-import type { AuditEntry, LineItem, RequestMemo, VaultDocument } from '../domain/schema';
+import type {
+  AuditEntry,
+  LineItem,
+  RequestMemo,
+  Tombstone,
+  TombstoneKind,
+  VaultDocument,
+} from '../domain/schema';
+
+/** Сколько дней храним надгробия удалённых записей. */
+export const TOMBSTONE_RETENTION_DAYS = 180;
+const TOMBSTONE_RETENTION_MS = TOMBSTONE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+/** Добавляет надгробие удалённой записи, заменяя прежнее для той же записи. */
+export function recordTombstone(
+  tombstones: Tombstone[] | undefined,
+  kind: TombstoneKind,
+  id: string,
+  deletedAt = new Date().toISOString(),
+): Tombstone[] {
+  const rest = (tombstones ?? []).filter((t) => !(t.kind === kind && t.id === id));
+  return [...rest, { id, kind, deletedAt }];
+}
+
+function tombstoneKey(kind: TombstoneKind, id: string): string {
+  return `${kind}:${id}`;
+}
+
+/** Объединяет надгробия двух устройств и удаляет устаревшие (старше 180 дней). */
+function mergeTombstones(
+  local: Tombstone[] | undefined,
+  remote: Tombstone[] | undefined,
+  nowMs = Date.now(),
+): Tombstone[] {
+  const map = new Map<string, Tombstone>();
+  for (const t of [...(local ?? []), ...(remote ?? [])]) {
+    const key = tombstoneKey(t.kind, t.id);
+    const existing = map.get(key);
+    if (!existing || toTimeMs(t.deletedAt) > toTimeMs(existing.deletedAt)) {
+      map.set(key, t);
+    }
+  }
+  const cutoff = nowMs - TOMBSTONE_RETENTION_MS;
+  return [...map.values()].filter((t) => toTimeMs(t.deletedAt) >= cutoff);
+}
 
 function toTimeMs(iso?: string): number {
   if (!iso) return 0;
@@ -156,7 +200,7 @@ export function normalizeVaultDocument(doc: VaultDocument): VaultDocument {
     items[existingIndex] = merged;
   }
 
-  return { ...doc, memos, items };
+  return { ...doc, tombstones: doc.tombstones ?? [], memos, items };
 }
 
 /** Ищет существующую заявку с тем же нормализованным номером. */
@@ -226,13 +270,19 @@ export function mergeVaultDocuments(
   const remoteIsNewer = remoteMs > localMs;
   const newer = remoteIsNewer ? remote : local;
 
+  const tombstones = mergeTombstones(local.tombstones, remote.tombstones);
+  const deletedKeys = new Set(tombstones.map((t) => tombstoneKey(t.kind, t.id)));
+  const alive = <T extends { id: string }>(list: T[], kind: TombstoneKind): T[] =>
+    list.filter((entity) => !deletedKeys.has(tombstoneKey(kind, entity.id)));
+
   return normalizeVaultDocument({
     schemaVersion: 1,
     updatedAt: newer.updatedAt,
-    memos: mergeVersionedById(local.memos, remote.memos),
-    items: mergeVersionedById(local.items, remote.items),
-    suppliers: mergeSimpleById(local.suppliers, remote.suppliers, remoteIsNewer),
-    rules: mergeSimpleById(local.rules, remote.rules, remoteIsNewer),
+    memos: alive(mergeVersionedById(local.memos, remote.memos), 'memo'),
+    items: alive(mergeVersionedById(local.items, remote.items), 'item'),
+    suppliers: alive(mergeSimpleById(local.suppliers, remote.suppliers, remoteIsNewer), 'supplier'),
+    rules: alive(mergeSimpleById(local.rules, remote.rules, remoteIsNewer), 'rule'),
+    tombstones,
     signature: newer.signature,
     limits: newer.limits,
     security: newer.security,
