@@ -155,9 +155,10 @@ export const LimitSettingsSchema = z.object({
 export type LimitSettings = z.infer<typeof LimitSettingsSchema>;
 
 export const SecuritySettingsSchema = z.object({
-  autoLockMinutes: z.number().int().min(1).max(1440).default(480),
+  autoLockMinutes: z.number().int().min(0).max(43_200).default(0),
   lockOnHidden: z.boolean().default(false),
   privacyModeDefault: z.boolean().default(false),
+  sessionPolicyVersion: z.number().int().min(1).optional(),
 });
 export type SecuritySettings = z.infer<typeof SecuritySettingsSchema>;
 
