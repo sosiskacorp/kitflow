@@ -16,6 +16,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
+import { ItemCommentBlock } from '../components/ItemCommentBlock';
 import { ProductCardDrawer } from '../components/ProductCardDrawer';
 import { findBestProductCard } from '../core/domain/productCards';
 import {
@@ -45,7 +46,7 @@ interface RequestsViewProps {
   onUpdateDoc: (
     updater: (prev: VaultDocument) => VaultDocument,
     audit?: { action: string; entityType: string; entityId: string; summary: string },
-    options?: { immediate?: boolean },
+    options?: { immediate?: boolean; replaceCloud?: boolean },
   ) => Promise<void>;
   onSaveCard: (card: ProductCard) => Promise<void>;
   onDeleteCard: (cardId: string) => Promise<void>;
@@ -117,7 +118,10 @@ export function RequestsView({
   const [bulkTicketNo, setBulkTicketNo] = useState('');
   const [editingCell, setEditingCell] = useState<{ itemId: string; field: 'status' | 'supplier' | 'ticket' } | null>(null);
   const [ticketDraft, setTicketDraft] = useState('');
-  const [drawerItem, setDrawerItem] = useState<LineItem | null>(null);
+  const [drawerState, setDrawerState] = useState<{
+    itemId: string;
+    focus: 'notes' | 'card';
+  } | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [importingXlsx, setImportingXlsx] = useState(false);
 
@@ -192,7 +196,9 @@ export function RequestsView({
           it.recipient,
           supplier?.name,
           it.note,
+          it.journalComment,
           it.invoiceNo,
+          it.updNo,
         ]
           .filter(Boolean)
           .join(' ')
@@ -325,7 +331,7 @@ export function RequestsView({
           entityId: file.name,
           summary: `Импортирована книга ${file.name}: поставщиков ${stats.suppliersCount}, правил ${stats.rulesCount}, СЗ ${stats.memosCount}, активных ${stats.activeItemsCount}`,
         },
-        { immediate: true },
+        { immediate: true, replaceCloud: true },
       );
       setQuickFilter(stats.activeItemsCount > 0 ? 'to_order' : 'all');
       setExpandedGroups({});
@@ -409,6 +415,34 @@ export function RequestsView({
         summary: val ? `Указан № HD «${val}»` : '№ HD очищен',
       },
     );
+  };
+
+  const handleUpdateNotes = async (
+    itemId: string,
+    patch: { note?: string; journalComment?: string },
+  ) => {
+    await onUpdateDoc(
+      (prev) => ({
+        ...prev,
+        items: prev.items.map((it) =>
+          it.id === itemId
+            ? {
+                ...it,
+                note: patch.note,
+                journalComment: patch.journalComment,
+                updatedAt: new Date().toISOString(),
+              }
+            : it,
+        ),
+      }),
+      {
+        action: 'ITEM_NOTE_UPDATE',
+        entityType: 'line_item',
+        entityId: itemId,
+        summary: 'Обновлён комментарий к позиции',
+      },
+    );
+    onNotify('Комментарий сохранён');
   };
 
   const handleRowStatus = async (itemId: string, nextStatus: ItemStatus) => {
@@ -714,7 +748,6 @@ export function RequestsView({
             {rows.map(({ it, memo, match, supplier }) => {
               const isEditingStatus = editingCell?.itemId === it.id && editingCell.field === 'status';
               const isEditingSupplier = editingCell?.itemId === it.id && editingCell.field === 'supplier';
-              const shortNote = it.note && it.note.length > 48 ? `${it.note.slice(0, 48)}…` : it.note;
 
               return (
                 <tr key={it.id} className={match.isUnmatched ? 'row-warn' : ''}>
@@ -761,7 +794,7 @@ export function RequestsView({
                               type="button"
                               className="item-title-btn"
                               title="Открыть карточку товара (описание, ГОСТ, ссылка, № HD)"
-                              onClick={() => setDrawerItem(it)}
+                              onClick={() => setDrawerState({ itemId: it.id, focus: 'card' })}
                             >
                               {card && <Package size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />}
                               <span>{it.name}</span>
@@ -808,14 +841,14 @@ export function RequestsView({
                               </button>
                             )}
                             {it.size && <span className="meta-chip">р. {it.size}</span>}
-                        {it.checkStock && <span className="meta-chip warn">Проверить склад</span>}
-                        {it.recipient && <span className="pii">{it.recipient}</span>}
-                        {it.note && (
-                          <span title={it.note} style={{ color: 'var(--text-muted)' }}>
-                            {it.recipient ? `· ${shortNote}` : shortNote}
-                          </span>
-                        )}
-                      </div>
+                            {it.checkStock && <span className="meta-chip warn">Проверить склад</span>}
+                            {it.recipient && <span className="pii">{it.recipient}</span>}
+                          </div>
+                          <ItemCommentBlock
+                            item={it}
+                            showEmptyAction
+                            onEdit={() => setDrawerState({ itemId: it.id, focus: 'notes' })}
+                          />
                         </>
                       );
                     })()}
@@ -1366,8 +1399,9 @@ export function RequestsView({
                 </div>
                 <div className="field">
                   <label className="field-label">Примечание</label>
-                  <input
-                    className="input"
+                  <textarea
+                    className="textarea drawer-note-input"
+                    rows={2}
                     value={newNote}
                     onChange={(e) => setNewNote(e.target.value)}
                     placeholder="Срочно / замена и т.п."
@@ -1396,17 +1430,27 @@ export function RequestsView({
           </div>
         </div>
       )}
-      {drawerItem && (
-        <ProductCardDrawer
-          item={drawerItem}
-          existingCard={findBestProductCard(drawerItem.name, cardsByNormalizedName)}
-          onClose={() => setDrawerItem(null)}
-          onSaveCard={onSaveCard}
-          onDeleteCard={onDeleteCard}
-          onUpdateTicketNo={handleUpdateTicketNo}
-          onNotify={onNotify}
-        />
-      )}
+      {(() => {
+        const drawerRow = drawerState
+          ? enriched.find((r) => r.it.id === drawerState.itemId) ?? null
+          : null;
+        if (!drawerRow || !drawerState) return null;
+        return (
+          <ProductCardDrawer
+            item={drawerRow.it}
+            memo={drawerRow.memo}
+            supplierName={drawerRow.supplier?.name}
+            existingCard={findBestProductCard(drawerRow.it.name, cardsByNormalizedName)}
+            initialFocus={drawerState.focus}
+            onClose={() => setDrawerState(null)}
+            onSaveCard={onSaveCard}
+            onDeleteCard={onDeleteCard}
+            onUpdateTicketNo={handleUpdateTicketNo}
+            onUpdateNotes={handleUpdateNotes}
+            onNotify={onNotify}
+          />
+        );
+      })()}
     </>
   );
 }

@@ -354,7 +354,16 @@ export function App() {
           {tab === 'catalog' && (
             <CatalogView doc={doc} onUpdateDoc={vault.updateDoc} onNotify={vault.notify} />
           )}
-          {tab === 'journal' && <JournalView doc={doc} onUpdateDoc={vault.updateDoc} />}
+          {tab === 'journal' && (
+            <JournalView
+              doc={doc}
+              cards={vault.cards}
+              onUpdateDoc={vault.updateDoc}
+              onSaveCard={vault.saveProductCard}
+              onDeleteCard={vault.deleteProductCard}
+              onNotify={vault.notify}
+            />
+          )}
           {tab === 'settings' && (
             <SettingsView
               doc={doc}
