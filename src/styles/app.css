@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   --bg-canvas: #f3f6fa;
   --bg-surface: #ffffff;
   --bg-subtle: #eef2f7;
@@ -29,6 +30,7 @@
 }
 
 :root[data-theme='dark'] {
+  color-scheme: dark;
   --bg-canvas: #0b1120;
   --bg-surface: #131c31;
   --bg-subtle: #1a2540;
@@ -435,10 +437,17 @@ button {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--bg-surface);
+  color: var(--text-primary);
   padding: 7px 10px;
   width: 100%;
   outline: none;
   transition: border-color 120ms ease;
+}
+
+.select option,
+.select optgroup {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
 }
 
 .input:focus, .select:focus, .textarea:focus {
