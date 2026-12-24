@@ -31,7 +31,7 @@ import {
   type CloudUser,
   type FirebaseCloudConfig,
 } from '../core/sync/firebaseSync';
-import { mergeVaultDocuments } from '../core/sync/mergeVault';
+import { mergeVaultDocuments, normalizeVaultDocument } from '../core/sync/mergeVault';
 import { encryptedIndexedDbStore, type VaultStorage } from '../storage/vaultStorage';
 
 export type VaultState = 'loading' | 'create' | 'unlock' | 'ready';
@@ -139,13 +139,21 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
 
         if (hdr && savedSession && Date.now() < savedSession.expiresAt) {
           try {
-            const loaded = await storage.loadDocument(savedSession.dek);
+            const rawLoaded = await storage.loadDocument(savedSession.dek);
+            const loaded = rawLoaded ? normalizeVaultDocument(rawLoaded) : null;
             if (loaded && active) {
               const loadedCards = await storage.loadAllCards(savedSession.dek);
               if (!active) return;
               dekRef.current = savedSession.dek;
               docRef.current = loaded;
               lastActivityRef.current = Date.now();
+              if (
+                rawLoaded &&
+                (rawLoaded.memos.length !== loaded.memos.length ||
+                  rawLoaded.items.length !== loaded.items.length)
+              ) {
+                void storage.saveDocument(savedSession.dek, loaded).catch(() => {});
+              }
               setDoc(loaded);
               setCards(loadedCards);
               setPrivacyMode(loaded.security.privacyModeDefault);
@@ -180,7 +188,9 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
                         AAD_DOC,
                       );
                       if (Date.parse(remoteDoc.updatedAt) > Date.parse(loaded.updatedAt)) {
-                        const merged = mergeVaultDocuments(docRef.current ?? loaded, remoteDoc);
+                        const merged = normalizeVaultDocument(
+                          mergeVaultDocuments(docRef.current ?? loaded, remoteDoc),
+                        );
                         setDoc(merged);
                         docRef.current = merged;
                         await storage.saveDocument(dekRef.current, merged);
@@ -585,7 +595,9 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
               // Ignore local copy if encrypted with another password
             }
           }
-          finalDoc = localDoc ? mergeVaultDocuments(localDoc, remoteDoc) : remoteDoc;
+          finalDoc = normalizeVaultDocument(
+            localDoc ? mergeVaultDocuments(localDoc, remoteDoc) : remoteDoc,
+          );
           await storage.setHeader(finalHeader);
           await storage.saveDocument(finalDek, finalDoc);
           if (localDoc) {
@@ -613,7 +625,9 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
             try {
               finalDek = await unlockDek(localHdr, password);
               finalHeader = localHdr;
-              finalDoc = (await storage.loadDocument(finalDek)) ?? createEmptyVault();
+              finalDoc = normalizeVaultDocument(
+                (await storage.loadDocument(finalDek)) ?? createEmptyVault(),
+              );
             } catch {
               const created = await createVaultHeader(password);
               finalHeader = created.header;
@@ -713,10 +727,10 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     setSyncError(null);
     try {
       const remote = await cloudPullEncryptedVault(cfg, user.uid);
-      let nextDoc = currentDoc;
+      let nextDoc = normalizeVaultDocument(currentDoc);
       if (remote) {
         const remoteDoc = await decryptJson<VaultDocument>(dek, remote.envelope, AAD_DOC);
-        nextDoc = mergeVaultDocuments(currentDoc, remoteDoc);
+        nextDoc = normalizeVaultDocument(mergeVaultDocuments(currentDoc, remoteDoc));
       }
       setDoc(nextDoc);
       docRef.current = nextDoc;

@@ -30,6 +30,7 @@ import {
   type VaultDocument,
 } from '../core/domain/schema';
 import { detectDuplicates, matchSupplierForItem } from '../core/matching/matcher';
+import { findMemoByNumber, itemIdentityKey } from '../core/sync/mergeVault';
 import { parseDocxMemo } from '../core/parsers/docxParser';
 import {
   extractInvoiceHeader,
@@ -432,7 +433,10 @@ export function ImportView({
       return;
     }
     const now = new Date().toISOString();
-    const memoId = makeId('memo');
+    const memoNumber = parsed.memoNumber.trim() || 'б/н';
+    // Если заявка с таким номером уже есть — переиспользуем её, а не создаём дубль.
+    const existingMemo = findMemoByNumber(doc.memos, memoNumber);
+    const memoId = existingMemo ? existingMemo.id : makeId('memo');
     let attachmentRef: AttachmentRef | undefined;
     if (attachScan && rawFileBytes) {
       const attId = makeId('att');
@@ -449,22 +453,38 @@ export function ImportView({
 
     await onUpdateDoc(
       (prev) => {
-        const memo = {
-          id: memoId,
-          number: parsed.memoNumber.trim() || 'б/н',
-          date: parsed.memoDate || todayIsoDate(),
-          incomingNo: parsed.incomingNo,
-          department: parsed.department.trim(),
-          author: parsed.author,
-          attachment: attachmentRef,
-          createdAt: now,
-          updatedAt: now,
-        };
-        const newItems: LineItem[] = parsed.items.map((pi) => {
+        const prevMemo = findMemoByNumber(prev.memos, memoNumber);
+        const targetMemoId = prevMemo ? prevMemo.id : memoId;
+        const memo: VaultDocument['memos'][number] = prevMemo
+          ? {
+              ...prevMemo,
+              date: prevMemo.date || parsed.memoDate || todayIsoDate(),
+              incomingNo: prevMemo.incomingNo || parsed.incomingNo,
+              department: prevMemo.department || parsed.department.trim(),
+              author: prevMemo.author || parsed.author,
+              attachment: prevMemo.attachment ?? attachmentRef,
+              updatedAt: now,
+            }
+          : {
+              id: targetMemoId,
+              number: memoNumber,
+              date: parsed.memoDate || todayIsoDate(),
+              incomingNo: parsed.incomingNo,
+              department: parsed.department.trim(),
+              author: parsed.author,
+              attachment: attachmentRef,
+              createdAt: now,
+              updatedAt: now,
+            };
+        const existingKeys = new Set(
+          prev.items.filter((it) => it.memoId === targetMemoId).map(itemIdentityKey),
+        );
+        const newItems: LineItem[] = [];
+        for (const pi of parsed.items) {
           const match = matchSupplierForItem(pi.name, prev.rules);
-          return {
+          const candidate: LineItem = {
             id: makeId('item'),
-            memoId,
+            memoId: targetMemoId,
             status: 'to_order',
             recipient: pi.recipient,
             name: pi.name.trim(),
@@ -477,10 +497,16 @@ export function ImportView({
             createdAt: now,
             updatedAt: now,
           };
-        });
+          const key = itemIdentityKey(candidate);
+          if (existingKeys.has(key)) continue;
+          existingKeys.add(key);
+          newItems.push(candidate);
+        }
         return {
           ...prev,
-          memos: [...prev.memos, memo],
+          memos: prevMemo
+            ? prev.memos.map((m) => (m.id === prevMemo.id ? memo : m))
+            : [...prev.memos, memo],
           items: [...newItems, ...prev.items],
         };
       },
