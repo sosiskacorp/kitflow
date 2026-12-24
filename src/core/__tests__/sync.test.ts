@@ -7,7 +7,11 @@ import {
   normalizeLoginToEmail,
   parseFirebaseConfigInput,
 } from '../sync/firebaseSync';
-import { mergeVaultDocuments, normalizeVaultDocument } from '../sync/mergeVault';
+import {
+  findMemoByNumber,
+  mergeVaultDocuments,
+  normalizeVaultDocument,
+} from '../sync/mergeVault';
 import type { LineItem, RequestMemo, VaultDocument } from '../domain/schema';
 
 describe('Cloud Sync & Merge Core', () => {
@@ -270,6 +274,47 @@ describe('Cloud Sync & Merge Core', () => {
     // Повторная нормализация и повторный merge не меняют результат.
     expect(normalizeVaultDocument(healed)).toEqual(healed);
     expect(mergeVaultDocuments(healed, healed)).toEqual(healed);
+  });
+
+  it('не склеивает разные заявки с номером-заглушкой «б/н»', () => {
+    const makeMemo = (id: string, number: string): RequestMemo => ({
+      id,
+      number,
+      department: '',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    });
+    const makeItem = (id: string, memoId: string, name: string): LineItem => ({
+      id,
+      memoId,
+      status: 'to_order',
+      name,
+      qty: 1,
+      unit: 'шт.',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    });
+    const doc: VaultDocument = {
+      ...createEmptyVault(),
+      updatedAt: '2026-12-22T09:00:00.000Z',
+      memos: [makeMemo('m1', 'б/н'), makeMemo('m2', 'б/н'), makeMemo('m3', '—')],
+      items: [
+        makeItem('i1', 'm1', 'Бумага А4'),
+        makeItem('i2', 'm2', 'Картридж HP'),
+        makeItem('i3', 'm3', 'Степлер'),
+      ],
+    };
+
+    const normalized = normalizeVaultDocument(doc);
+    expect(normalized.memos).toHaveLength(3);
+    expect(normalized.items).toHaveLength(3);
+    expect(normalized.items.filter((it) => it.memoId === 'm1')).toHaveLength(1);
+    expect(normalized.items.filter((it) => it.memoId === 'm2')).toHaveLength(1);
+
+    // Повторная нормализация не меняет результат.
+    expect(normalizeVaultDocument(normalized)).toEqual(normalized);
+    // Ищем по заглушке — не находим существующую заявку.
+    expect(findMemoByNumber(normalized.memos, 'б/н')).toBeUndefined();
   });
 
   it('round-trips helpdesk ticketNo through XLSX export/import', async () => {

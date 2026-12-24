@@ -11,6 +11,31 @@ export function normalizeMemoNumber(value?: string): string {
   return (value ?? '').trim().toLowerCase().replace(/\s+/g, '');
 }
 
+/** Номера-заглушки, означающие «номера нет»: не склеиваем по ним разные заявки. */
+const PLACEHOLDER_MEMO_NUMBERS = new Set([
+  'б/н',
+  'бн',
+  'б.н.',
+  'б.н',
+  'безномера',
+  'без-номера',
+  'безн',
+  'нет',
+  'н/д',
+  'n/a',
+  'na',
+  '-',
+  '--',
+  '—',
+  '–',
+]);
+
+/** true, если номер пустой или заглушка («б/н», «без номера», «—» и т. п.). */
+export function isPlaceholderMemoNumber(value?: string): boolean {
+  const normalized = normalizeMemoNumber(value);
+  return normalized.length === 0 || PLACEHOLDER_MEMO_NUMBERS.has(normalized);
+}
+
 function hasValue(value: unknown): boolean {
   if (value === undefined || value === null) return false;
   if (typeof value === 'string') return value.trim().length > 0;
@@ -77,7 +102,7 @@ export function normalizeVaultDocument(doc: VaultDocument): VaultDocument {
   const groupOrder: string[] = [];
   for (const memo of doc.memos) {
     const normalized = normalizeMemoNumber(memo.number);
-    const key = normalized ? `no:${normalized}` : `id:${memo.id}`;
+    const key = isPlaceholderMemoNumber(memo.number) ? `id:${memo.id}` : `no:${normalized}`;
     const group = memoGroups.get(key);
     if (group) {
       group.push(memo);
@@ -136,8 +161,8 @@ export function normalizeVaultDocument(doc: VaultDocument): VaultDocument {
 
 /** Ищет существующую заявку с тем же нормализованным номером. */
 export function findMemoByNumber(memos: RequestMemo[], number: string): RequestMemo | undefined {
+  if (isPlaceholderMemoNumber(number)) return undefined;
   const target = normalizeMemoNumber(number);
-  if (!target) return undefined;
   return memos.find((memo) => normalizeMemoNumber(memo.number) === target);
 }
 
