@@ -15,6 +15,10 @@ import { verifyAuditChain, type AuditVerificationResult } from '../core/crypto/a
 import { encryptVaultFile } from '../core/crypto/envelope';
 import { todayIsoDate, type ProductCard, type VaultDocument } from '../core/domain/schema';
 import { exportVaultToXlsx } from '../core/exporters/xlsxExporter';
+import {
+  AUTO_LOCK_OPTIONS,
+  SESSION_POLICY_VERSION,
+} from '../core/session/sessionPolicy';
 import { CLOUD_VAULT_LIMIT_BYTES, type CloudUser } from '../core/sync/firebaseSync';
 import { measureVaultSize, vaultLimitLevel } from '../core/sync/vaultSize';
 import type { SyncStatus } from '../hooks/useVaultStore';
@@ -386,24 +390,41 @@ export function SettingsView({
             {passMsg && <div className="muted" style={{ fontSize: 12.5 }}>{passMsg}</div>}
           </form>
 
-          <div className="row-inline" style={{ justifyContent: 'space-between', marginTop: 6 }}>
-            <span className="muted" style={{ fontSize: 12.5 }}>
-              Автоблокировка при бездействии (мин.)
-            </span>
-            <input
-              className="input num"
-              type="number"
-              min="1"
-              max="120"
-              style={{ width: 76 }}
+          <div className="field" style={{ gap: 6, marginTop: 6 }}>
+            <label className="field-label" htmlFor="auto-lock-select">
+              Автовыход при бездействии
+            </label>
+            <select
+              id="auto-lock-select"
+              className="input"
               value={doc.security.autoLockMinutes}
               onChange={(e) =>
                 void onUpdateDoc((prev) => ({
                   ...prev,
-                  security: { ...prev.security, autoLockMinutes: Math.max(1, Number(e.target.value) || 10) },
+                  security: {
+                    ...prev.security,
+                    autoLockMinutes: Math.max(0, Number(e.target.value) || 0),
+                    sessionPolicyVersion: SESSION_POLICY_VERSION,
+                  },
                 }))
               }
-            />
+            >
+              {AUTO_LOCK_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+              {!AUTO_LOCK_OPTIONS.some((opt) => opt.value === doc.security.autoLockMinutes) && (
+                <option value={doc.security.autoLockMinutes}>
+                  Через {doc.security.autoLockMinutes} минут
+                </option>
+              )}
+            </select>
+            <span className="muted" style={{ fontSize: 11.5 }}>
+              {doc.security.autoLockMinutes <= 0
+                ? 'Сессия сохраняется на 30 дней и автоматически продлевается при работе. Выход — только вручную.'
+                : 'Сессия завершится после указанного времени бездействия.'}
+            </span>
           </div>
 
           <label className="row-inline" style={{ fontSize: 12.5 }}>

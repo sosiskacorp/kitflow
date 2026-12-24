@@ -33,7 +33,17 @@ import {
 } from '../core/sync/firebaseSync';
 import { mergeVaultDocuments, normalizeVaultDocument } from '../core/sync/mergeVault';
 import { mergeBeforeCloudPush } from '../core/sync/pushMerge';
-import { encryptedIndexedDbStore, type VaultStorage } from '../storage/vaultStorage';
+import {
+  computeSessionExpiresAt,
+  isPermanentSessionError,
+  migrateSecuritySettings,
+  shouldAutoLock,
+} from '../core/session/sessionPolicy';
+import {
+  encryptedIndexedDbStore,
+  requestPersistentStorage,
+  type VaultStorage,
+} from '../storage/vaultStorage';
 
 export type VaultState = 'loading' | 'create' | 'unlock' | 'ready';
 export type SyncStatus = 'local' | 'syncing' | 'synced' | 'error';
@@ -112,8 +122,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
 
   const persistSession = useCallback(
     async (dek: CryptoKey, targetDoc: VaultDocument, user: CloudUser | null) => {
-      const ttlMin = Math.max(targetDoc.security.autoLockMinutes || 480, 60);
-      const expiresAt = Date.now() + ttlMin * 60_000;
+      const expiresAt = computeSessionExpiresAt(Date.now(), targetDoc.security.autoLockMinutes);
       lastSessionTouchRef.current = Date.now();
       try {
         await storage.setSession({
@@ -126,6 +135,22 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       }
     },
     [storage],
+  );
+
+  const applySecurityMigration = useCallback(
+    (targetDoc: VaultDocument): { doc: VaultDocument; migrated: boolean } => {
+      const { security, migrated } = migrateSecuritySettings(targetDoc.security);
+      if (!migrated) return { doc: targetDoc, migrated: false };
+      return {
+        doc: {
+          ...targetDoc,
+          security,
+          updatedAt: new Date().toISOString(),
+        },
+        migrated: true,
+      };
+    },
+    [],
   );
 
   cloudConfigRef.current = cloudConfig;
@@ -173,76 +198,101 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         headerRef.current = hdr;
 
         if (hdr && savedSession && Date.now() < savedSession.expiresAt) {
-          try {
+          const tryRestore = async () => {
             const rawLoaded = await storage.loadDocument(savedSession.dek);
-            const loaded = rawLoaded ? normalizeVaultDocument(rawLoaded) : null;
-            if (loaded && active) {
-              const loadedCards = await storage.loadAllCards(savedSession.dek);
-              if (!active) return;
-              dekRef.current = savedSession.dek;
-              docRef.current = loaded;
-              lastActivityRef.current = Date.now();
-              if (
-                rawLoaded &&
+            const normalized = rawLoaded ? normalizeVaultDocument(rawLoaded) : null;
+            if (!normalized) return null;
+            const { doc: loaded, migrated } = applySecurityMigration(normalized);
+            const loadedCards = await storage.loadAllCards(savedSession.dek);
+            return { rawLoaded, loaded, migrated, loadedCards };
+          };
+          let restored: Awaited<ReturnType<typeof tryRestore>> = null;
+          let permanentError = false;
+          try {
+            restored = await tryRestore();
+          } catch (restoreErr) {
+            if (isPermanentSessionError(restoreErr)) {
+              permanentError = true;
+            } else {
+              // Retry once after brief pause (e.g., closing IndexedDB handle after sleep)
+              await new Promise((r) => window.setTimeout(r, 50));
+              try {
+                restored = await tryRestore();
+              } catch (retryErr) {
+                permanentError = isPermanentSessionError(retryErr);
+              }
+            }
+          }
+          if (!active) return;
+          if (restored) {
+            const { rawLoaded, loaded, migrated, loadedCards } = restored;
+            dekRef.current = savedSession.dek;
+            docRef.current = loaded;
+            lastActivityRef.current = Date.now();
+            void requestPersistentStorage();
+            if (
+              migrated ||
+              (rawLoaded &&
                 (rawLoaded.memos.length !== loaded.memos.length ||
                   rawLoaded.items.length !== loaded.items.length ||
                   rawLoaded.suppliers.length !== loaded.suppliers.length ||
-                  rawLoaded.rules.length !== loaded.rules.length)
-              ) {
-                void storage.saveDocument(savedSession.dek, loaded).catch(() => {});
-              }
-              setDoc(loaded);
-              setCards(loadedCards);
-              setPrivacyMode(loaded.security.privacyModeDefault);
-              void refreshCloudVaultBytes();
-              setState('ready');
-
-              const cfg = cloudConfigRef.current;
-              let restoredUser: CloudUser | null = savedSession.cloudUser ?? null;
-              if (cfg) {
-                try {
-                  const fbUser = await cloudRestoreCurrentUser(cfg);
-                  if (fbUser) restoredUser = fbUser;
-                } catch {
-                  // Keep cached cloudUser hint if offline
-                }
-              }
-              if (!active) return;
-              if (restoredUser) {
-                setCloudUser(restoredUser);
-                setSyncStatus('synced');
-              }
-              void persistSession(savedSession.dek, loaded, restoredUser);
-
-              // Silent background cloud pull/merge on reload
-              if (cfg && restoredUser) {
-                void (async () => {
-                  try {
-                    const remote = await cloudPullEncryptedVault(cfg, restoredUser.uid);
-                    if (remote && active && dekRef.current) {
-                      const remoteDoc = await decryptJson<VaultDocument>(
-                        dekRef.current,
-                        remote.envelope,
-                        AAD_DOC,
-                      );
-                      if (Date.parse(remoteDoc.updatedAt) > Date.parse(loaded.updatedAt)) {
-                        const merged = normalizeVaultDocument(
-                          mergeVaultDocuments(docRef.current ?? loaded, remoteDoc),
-                        );
-                        setDoc(merged);
-                        docRef.current = merged;
-                        await storage.saveDocument(dekRef.current, merged);
-                        void refreshCloudVaultBytes();
-                      }
-                    }
-                  } catch {
-                    // Stay usable offline on reload
-                  }
-                })();
-              }
-              return;
+                  rawLoaded.rules.length !== loaded.rules.length))
+            ) {
+              void storage.saveDocument(savedSession.dek, loaded).catch(() => {});
             }
-          } catch {
+            setDoc(loaded);
+            setCards(loadedCards);
+            setPrivacyMode(loaded.security.privacyModeDefault);
+            void refreshCloudVaultBytes();
+            setState('ready');
+
+            const cfg = cloudConfigRef.current;
+            let restoredUser: CloudUser | null = savedSession.cloudUser ?? null;
+            if (cfg) {
+              try {
+                const fbUser = await cloudRestoreCurrentUser(cfg);
+                if (fbUser) restoredUser = fbUser;
+              } catch {
+                // Keep cached cloudUser hint if offline
+              }
+            }
+            if (!active) return;
+            if (restoredUser) {
+              setCloudUser(restoredUser);
+              setSyncStatus('synced');
+            }
+            void persistSession(savedSession.dek, loaded, restoredUser);
+
+            // Silent background cloud pull/merge on reload
+            if (cfg && restoredUser) {
+              void (async () => {
+                try {
+                  const remote = await cloudPullEncryptedVault(cfg, restoredUser.uid);
+                  if (remote && active && dekRef.current) {
+                    const remoteDoc = await decryptJson<VaultDocument>(
+                      dekRef.current,
+                      remote.envelope,
+                      AAD_DOC,
+                    );
+                    if (Date.parse(remoteDoc.updatedAt) > Date.parse(loaded.updatedAt)) {
+                      const merged = normalizeVaultDocument(
+                        mergeVaultDocuments(docRef.current ?? loaded, remoteDoc),
+                      );
+                      const { doc: finalMerged } = applySecurityMigration(merged);
+                      setDoc(finalMerged);
+                      docRef.current = finalMerged;
+                      await storage.saveDocument(dekRef.current, finalMerged);
+                      void refreshCloudVaultBytes();
+                    }
+                  }
+                } catch {
+                  // Stay usable offline on reload
+                }
+              })();
+            }
+            return;
+          }
+          if (permanentError) {
             void storage.clearSession().catch(() => {});
           }
         } else if (savedSession) {
@@ -259,7 +309,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     return () => {
       active = false;
     };
-  }, [storage, persistSession, refreshCloudVaultBytes]);
+  }, [storage, persistSession, applySecurityMigration, refreshCloudVaultBytes]);
 
   const pushCurrentEnvelope = useCallback(
     async (cfg: FirebaseCloudConfig, user: CloudUser) => {
@@ -361,40 +411,64 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     }
   }, [pushCurrentEnvelope, storage]);
 
-  // Inactivity & optional tab-hidden auto-lock (defaults to OFF on minimize/tab switch)
+  // Inactivity & optional tab-hidden auto-lock (disabled by default -> 30-day rolling session)
+  const autoLockMinutes = doc?.security.autoLockMinutes ?? 0;
   useEffect(() => {
-    if (state !== 'ready' || !doc) return;
+    if (state !== 'ready') return;
+    const TOUCH_THROTTLE_MS = 300_000;
     const bump = () => {
       const now = Date.now();
       lastActivityRef.current = now;
-      if (dekRef.current && now - lastSessionTouchRef.current > 60_000) {
-        void persistSession(dekRef.current, doc, cloudUserRef.current);
+      if (dekRef.current && docRef.current && now - lastSessionTouchRef.current > TOUCH_THROTTLE_MS) {
+        void persistSession(dekRef.current, docRef.current, cloudUserRef.current);
       }
     };
-    const events = ['pointerdown', 'keydown', 'scroll', 'touchstart'];
+    const events = ['pointerdown', 'keydown', 'scroll', 'touchstart', 'mousemove', 'focus'];
     for (const ev of events) window.addEventListener(ev, bump, { passive: true });
 
-    const interval = window.setInterval(() => {
-      const idleMs = Date.now() - lastActivityRef.current;
-      const limitMinutes = Math.max(doc.security.autoLockMinutes || 480, 1);
-      if (idleMs > limitMinutes * 60_000) {
-        lockVault();
-      }
-    }, 30_000);
+    const interval =
+      autoLockMinutes > 0
+        ? window.setInterval(() => {
+            if (shouldAutoLock(lastActivityRef.current, Date.now(), autoLockMinutes)) {
+              lockVault();
+            }
+          }, 30_000)
+        : null;
 
     const onVisibility = () => {
-      if (document.hidden && lockOnHidden) {
-        lockVault();
+      if (document.hidden) {
+        if (lockOnHidden) {
+          lockVault();
+        } else if (dekRef.current && docRef.current) {
+          void persistSession(dekRef.current, docRef.current, cloudUserRef.current);
+        }
+        return;
+      }
+      const now = Date.now();
+      lastActivityRef.current = now;
+      if (dekRef.current && docRef.current && now - lastSessionTouchRef.current > TOUCH_THROTTLE_MS) {
+        void persistSession(dekRef.current, docRef.current, cloudUserRef.current);
+      }
+      const cfg = cloudConfigRef.current;
+      if (cfg && !cloudUserRef.current && dekRef.current) {
+        void cloudRestoreCurrentUser(cfg)
+          .then((fbUser) => {
+            if (fbUser && dekRef.current) {
+              setCloudUser(fbUser);
+              setSyncStatus('synced');
+            }
+          })
+          .catch(() => {});
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       for (const ev of events) window.removeEventListener(ev, bump);
-      window.clearInterval(interval);
+      if (interval !== null) window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [state, doc, lockOnHidden, lockVault, persistSession]);
+  }, [state, autoLockMinutes, lockOnHidden, lockVault, persistSession]);
 
   const persistDoc = useCallback(
     async (next: VaultDocument) => {
@@ -492,10 +566,16 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       setError(null);
       try {
         const dek = await unlockDek(header, passphrase);
-        const loaded = (await storage.loadDocument(dek)) ?? createEmptyVault();
+        const rawLoaded = (await storage.loadDocument(dek)) ?? createEmptyVault();
+        const { doc: loaded, migrated } = applySecurityMigration(rawLoaded);
+        if (migrated) {
+          await storage.saveDocument(dek, loaded);
+        }
         const loadedCards = await storage.loadAllCards(dek);
         await persistSession(dek, loaded, null);
+        void requestPersistentStorage();
         dekRef.current = dek;
+        docRef.current = loaded;
         lastActivityRef.current = Date.now();
         setDoc(loaded);
         setCards(loadedCards);
@@ -509,7 +589,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setBusy(false);
       }
     },
-    [storage, notify, persistSession, refreshCloudVaultBytes],
+    [storage, notify, persistSession, applySecurityMigration, refreshCloudVaultBytes],
   );
 
   const unlockWithBiometric = useCallback(async () => {
@@ -561,12 +641,14 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
           'root',
           'Данные восстановлены из резервной копии',
         );
-        const finalDoc = { ...restoredDoc, auditLog: nextLog };
+        const { doc: finalDoc } = applySecurityMigration({ ...restoredDoc, auditLog: nextLog });
         await storage.setHeader(header);
         await storage.saveDocument(dek, finalDoc);
         await persistSession(dek, finalDoc, cloudUserRef.current);
+        void requestPersistentStorage();
         headerRef.current = header;
         dekRef.current = dek;
+        docRef.current = finalDoc;
         lastActivityRef.current = Date.now();
         setDoc(finalDoc);
         void refreshCloudVaultBytes();
@@ -578,7 +660,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setBusy(false);
       }
     },
-    [storage, notify, persistSession, refreshCloudVaultBytes],
+    [storage, notify, persistSession, applySecurityMigration, refreshCloudVaultBytes],
   );
 
   const changePassphrase = useCallback(
@@ -672,12 +754,14 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
               // Ignore local copy if encrypted with another password
             }
           }
-          finalDoc = normalizeVaultDocument(
+          const mergedDoc = normalizeVaultDocument(
             localDoc ? mergeVaultDocuments(localDoc, remoteDoc) : remoteDoc,
           );
+          const { doc: migratedDoc, migrated: securityMigrated } = applySecurityMigration(mergedDoc);
+          finalDoc = migratedDoc;
           await storage.setHeader(finalHeader);
           await storage.saveDocument(finalDek, finalDoc);
-          if (localDoc) {
+          if (localDoc || securityMigrated) {
             const rawEnv = await storage.getRawEnvelope();
             if (rawEnv) {
               try {
@@ -770,6 +854,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         docRef.current = finalDoc;
         lastActivityRef.current = Date.now();
         await persistSession(finalDek, finalDoc, user);
+        void requestPersistentStorage();
         setCloudUser(user);
         setDoc(finalDoc);
         setCards(mergedCards);
@@ -788,7 +873,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setBusy(false);
       }
     },
-    [storage, notify, persistSession, refreshCloudVaultBytes],
+    [storage, notify, persistSession, applySecurityMigration, refreshCloudVaultBytes],
   );
 
   const syncNow = useCallback(async () => {

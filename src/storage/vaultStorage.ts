@@ -48,6 +48,18 @@ const AAD_DOC = 'records:vault-doc-v1:v1';
 
 let cachedDb: Promise<IDBDatabase> | null = null;
 
+function isStaleConnectionError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = 'name' in err ? String((err as { name: unknown }).name) : '';
+  const message = 'message' in err ? String((err as { message: unknown }).message).toLowerCase() : '';
+  return (
+    name === 'InvalidStateError' ||
+    name === 'AbortError' ||
+    message.includes('closing') ||
+    message.includes('closed')
+  );
+}
+
 function openVaultDb(): Promise<IDBDatabase> {
   if (cachedDb) return cachedDb;
   cachedDb = new Promise<IDBDatabase>((resolve, reject) => {
@@ -63,6 +75,13 @@ function openVaultDb(): Promise<IDBDatabase> {
       db.onclose = () => {
         cachedDb = null;
       };
+      db.onversionchange = () => {
+        db.close();
+        cachedDb = null;
+      };
+      db.onabort = () => {
+        cachedDb = null;
+      };
       resolve(db);
     };
     req.onerror = () => {
@@ -73,40 +92,62 @@ function openVaultDb(): Promise<IDBDatabase> {
   return cachedDb;
 }
 
+async function withStore<T>(
+  storeName: string,
+  mode: IDBTransactionMode,
+  runner: (store: IDBObjectStore) => Promise<T>,
+): Promise<T> {
+  try {
+    const db = await openVaultDb();
+    const tx = db.transaction(storeName, mode);
+    return await runner(tx.objectStore(storeName));
+  } catch (err) {
+    if (!isStaleConnectionError(err)) throw err;
+    cachedDb = null;
+    const db = await openVaultDb();
+    const tx = db.transaction(storeName, mode);
+    return await runner(tx.objectStore(storeName));
+  }
+}
+
 function idbGet<T>(storeName: string, key: string): Promise<T | null> {
-  return openVaultDb().then(
-    (db) =>
-      new Promise<T | null>((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readonly');
-        const req = tx.objectStore(storeName).get(key);
-        req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
-        req.onerror = () => reject(req.error);
-      }),
-  );
+  return withStore(storeName, 'readonly', (store) => {
+    return new Promise<T | null>((resolve, reject) => {
+      const req = store.get(key);
+      req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+  });
 }
 
 function idbPut<T>(storeName: string, key: string, value: T): Promise<void> {
-  return openVaultDb().then(
-    (db) =>
-      new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readwrite');
-        const req = tx.objectStore(storeName).put(value, key);
-        req.onsuccess = () => resolve();
-        req.onerror = () => reject(req.error);
-      }),
-  );
+  return withStore(storeName, 'readwrite', (store) => {
+    return new Promise<void>((resolve, reject) => {
+      const req = store.put(value, key);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  });
 }
 
 function idbDelete(storeName: string, key: string): Promise<void> {
-  return openVaultDb().then(
-    (db) =>
-      new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(storeName, 'readwrite');
-        const req = tx.objectStore(storeName).delete(key);
-        req.onsuccess = () => resolve();
-        req.onerror = () => reject(req.error);
-      }),
-  );
+  return withStore(storeName, 'readwrite', (store) => {
+    return new Promise<void>((resolve, reject) => {
+      const req = store.delete(key);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  });
+}
+
+/** Запрашивает постоянное хранилище браузера, чтобы IndexedDB не очищалась автоматически. */
+export async function requestPersistentStorage(): Promise<boolean> {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.storage?.persist) return false;
+    return await navigator.storage.persist();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -146,25 +187,24 @@ export const encryptedIndexedDbStore: VaultStorage = {
   deleteAttachment: (id: string) => idbDelete(STORE_ATTACHMENTS, id),
 
   async loadAllCards(dek: CryptoKey): Promise<Record<string, ProductCard>> {
-    const db = await openVaultDb();
-    const entries = await new Promise<[string, EncryptedEnvelope][]>((resolve, reject) => {
-      const tx = db.transaction(STORE_ATTACHMENTS, 'readonly');
-      const store = tx.objectStore(STORE_ATTACHMENTS);
-      const out: [string, EncryptedEnvelope][] = [];
-      const req = store.openCursor();
-      req.onsuccess = () => {
-        const cursor = req.result;
-        if (!cursor) {
-          resolve(out);
-          return;
-        }
-        const key = String(cursor.key);
-        if (key.startsWith('card:')) {
-          out.push([key.slice(5), cursor.value as EncryptedEnvelope]);
-        }
-        cursor.continue();
-      };
-      req.onerror = () => reject(req.error);
+    const entries = await withStore(STORE_ATTACHMENTS, 'readonly', (store) => {
+      return new Promise<[string, EncryptedEnvelope][]>((resolve, reject) => {
+        const out: [string, EncryptedEnvelope][] = [];
+        const req = store.openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) {
+            resolve(out);
+            return;
+          }
+          const key = String(cursor.key);
+          if (key.startsWith('card:')) {
+            out.push([key.slice(5), cursor.value as EncryptedEnvelope]);
+          }
+          cursor.continue();
+        };
+        req.onerror = () => reject(req.error);
+      });
     });
 
     const cards: Record<string, ProductCard> = {};

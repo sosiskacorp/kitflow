@@ -1,3 +1,4 @@
+import { SESSION_POLICY_VERSION } from '../session/sessionPolicy';
 import type { VaultDocument } from './schema';
 
 export function createEmptyVault(year = new Date().getFullYear()): VaultDocument {
@@ -24,9 +25,10 @@ export function createEmptyVault(year = new Date().getFullYear()): VaultDocument
       activeYear: year,
     },
     security: {
-      autoLockMinutes: 480,
+      autoLockMinutes: 0,
       lockOnHidden: false,
       privacyModeDefault: false,
+      sessionPolicyVersion: SESSION_POLICY_VERSION,
     },
     auditLog: [],
   };
@@ -246,9 +248,10 @@ export function createDemoVault(): VaultDocument {
       activeYear: 2026,
     },
     security: {
-      autoLockMinutes: 480,
+      autoLockMinutes: 0,
       lockOnHidden: false,
       privacyModeDefault: false,
+      sessionPolicyVersion: SESSION_POLICY_VERSION,
     },
     auditLog: [],
   };
