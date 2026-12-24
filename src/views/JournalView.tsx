@@ -1,5 +1,8 @@
 import { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { Package, Search } from 'lucide-react';
+import { ItemCommentBlock } from '../components/ItemCommentBlock';
+import { ProductCardDrawer } from '../components/ProductCardDrawer';
+import { findBestProductCard } from '../core/domain/productCards';
 import {
   computeVatBreakdown,
   formatMoney,
@@ -9,23 +12,46 @@ import {
   STATUS_META,
   VAT_RATE_OPTIONS,
   type LineItem,
+  type ProductCard,
   type VaultDocument,
 } from '../core/domain/schema';
 
 interface JournalViewProps {
   doc: VaultDocument;
+  cards?: Record<string, ProductCard>;
   onUpdateDoc: (
     updater: (prev: VaultDocument) => VaultDocument,
     audit?: { action: string; entityType: string; entityId: string; summary: string },
   ) => Promise<void>;
+  onSaveCard?: (card: ProductCard) => Promise<void>;
+  onDeleteCard?: (cardId: string) => Promise<void>;
+  onNotify?: (msg: string) => void;
 }
 
-export function JournalView({ doc, onUpdateDoc }: JournalViewProps) {
+export function JournalView({
+  doc,
+  cards = {},
+  onUpdateDoc,
+  onSaveCard,
+  onDeleteCard,
+  onNotify,
+}: JournalViewProps) {
   const [query, setQuery] = useState('');
   const [onlyUnclosed, setOnlyUnclosed] = useState(false);
+  const [drawerState, setDrawerState] = useState<{
+    itemId: string;
+    focus: 'notes' | 'card';
+  } | null>(null);
 
   const memoMap = useMemo(() => new Map(doc.memos.map((m) => [m.id, m])), [doc.memos]);
   const supMap = useMemo(() => new Map(doc.suppliers.map((s) => [s.id, s])), [doc.suppliers]);
+  const cardsByNormalizedName = useMemo(() => {
+    const m = new Map<string, ProductCard>();
+    for (const c of Object.values(cards)) {
+      m.set(c.normalizedName, c);
+    }
+    return m;
+  }, [cards]);
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -37,7 +63,7 @@ export function JournalView({ doc, onUpdateDoc }: JournalViewProps) {
         if (!q) return true;
         const m = memoMap.get(it.memoId);
         const s = it.supplierId ? supMap.get(it.supplierId) : undefined;
-        return [m?.number, m?.department, m?.ovsNo, it.ticketNo, it.name, it.invoiceNo, it.contractSpec, it.updNo, s?.name, it.journalComment]
+        return [m?.number, m?.department, m?.ovsNo, it.ticketNo, it.name, it.invoiceNo, it.contractSpec, it.updNo, s?.name, it.note, it.journalComment]
           .filter(Boolean)
           .join(' ')
           .toLowerCase()
@@ -46,19 +72,53 @@ export function JournalView({ doc, onUpdateDoc }: JournalViewProps) {
       .slice(0, 300);
   }, [doc.items, query, onlyUnclosed, memoMap, supMap]);
 
-  const patchItem = async (id: string, patch: Partial<LineItem>) => {
-    await onUpdateDoc((prev) => ({
-      ...prev,
-      items: prev.items.map((it) => {
-        if (it.id !== id) return it;
-        const next = { ...it, ...patch, updatedAt: new Date().toISOString() };
-        if (patch.receivedQty !== undefined) {
-          if (patch.receivedQty >= next.qty) next.status = 'received';
-          else if (patch.receivedQty > 0) next.status = 'partial_received';
-        }
-        return next;
+  const patchItem = async (
+    id: string,
+    patch: Partial<LineItem>,
+    audit?: { action: string; entityType: string; entityId: string; summary: string },
+  ) => {
+    await onUpdateDoc(
+      (prev) => ({
+        ...prev,
+        items: prev.items.map((it) => {
+          if (it.id !== id) return it;
+          const next = { ...it, ...patch, updatedAt: new Date().toISOString() };
+          if (patch.receivedQty !== undefined) {
+            if (patch.receivedQty >= next.qty) next.status = 'received';
+            else if (patch.receivedQty > 0) next.status = 'partial_received';
+          }
+          return next;
+        }),
       }),
-    }));
+      audit,
+    );
+  };
+
+  const handleUpdateNotes = async (
+    itemId: string,
+    patch: { note?: string; journalComment?: string },
+  ) => {
+    await patchItem(itemId, patch, {
+      action: 'ITEM_NOTE_UPDATE',
+      entityType: 'line_item',
+      entityId: itemId,
+      summary: 'Обновлён комментарий к позиции',
+    });
+    onNotify?.('Комментарий сохранён');
+  };
+
+  const handleUpdateTicketNo = async (itemId: string, ticketNo: string) => {
+    const val = ticketNo.trim() || undefined;
+    await patchItem(
+      itemId,
+      { ticketNo: val },
+      {
+        action: 'ITEM_TICKET_CHANGE',
+        entityType: 'line_item',
+        entityId: itemId,
+        summary: val ? `Указан № HD «${val}»` : '№ HD очищен',
+      },
+    );
   };
 
   return (
@@ -129,18 +189,35 @@ export function JournalView({ doc, onUpdateDoc }: JournalViewProps) {
                       {formatRuDate(m?.date)} {m?.department ? `· ${m.department}` : ''}
                     </div>
                   </td>
-                  <td style={{ minWidth: 200 }}>
-                    <div>{it.name}</div>
-                    {it.size && (
-                      <div className="muted" style={{ fontSize: 11 }}>
-                        р. {it.size}
-                      </div>
-                    )}
-                    {it.journalComment && (
-                      <div className="muted" style={{ fontSize: 11 }}>
-                        {it.journalComment}
-                      </div>
-                    )}
+                  <td style={{ minWidth: 230 }}>
+                    {(() => {
+                      const card = findBestProductCard(it.name, cardsByNormalizedName);
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            className="item-title-btn"
+                            title="Открыть позицию и комментарии"
+                            onClick={() => setDrawerState({ itemId: it.id, focus: 'card' })}
+                          >
+                            {card && (
+                              <Package size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                            )}
+                            <span>{it.name}</span>
+                          </button>
+                          {it.size && (
+                            <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+                              р. {it.size}
+                            </div>
+                          )}
+                          <ItemCommentBlock
+                            item={it}
+                            showEmptyAction
+                            onEdit={() => setDrawerState({ itemId: it.id, focus: 'notes' })}
+                          />
+                        </>
+                      );
+                    })()}
                   </td>
                   <td className="num" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                     {it.qty} {it.unit}
@@ -326,6 +403,27 @@ export function JournalView({ doc, onUpdateDoc }: JournalViewProps) {
           </tbody>
         </table>
       </div>
+      {(() => {
+        const drawerItem = drawerState
+          ? doc.items.find((x) => x.id === drawerState.itemId) ?? null
+          : null;
+        if (!drawerItem || !drawerState) return null;
+        return (
+          <ProductCardDrawer
+            item={drawerItem}
+            memo={memoMap.get(drawerItem.memoId)}
+            supplierName={drawerItem.supplierId ? supMap.get(drawerItem.supplierId)?.name : undefined}
+            existingCard={findBestProductCard(drawerItem.name, cardsByNormalizedName)}
+            initialFocus={drawerState.focus}
+            onClose={() => setDrawerState(null)}
+            onSaveCard={onSaveCard}
+            onDeleteCard={onDeleteCard}
+            onUpdateTicketNo={handleUpdateTicketNo}
+            onUpdateNotes={handleUpdateNotes}
+            onNotify={onNotify ?? (() => {})}
+          />
+        );
+      })()}
     </div>
   );
 }

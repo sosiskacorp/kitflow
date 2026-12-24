@@ -15,6 +15,8 @@ export interface MergeBeforePushDeps<E = unknown> {
   onMerged: (merged: VaultDocument) => Promise<void>;
   /** Отправляет в облако уже сохранённую локально (слитую) версию. */
   push: () => Promise<void>;
+  /** При полной замене базы (например, импорт книги Excel) пропускает слияние со старой облачной копией. */
+  replaceCloud?: boolean;
 }
 
 export interface MergeBeforePushResult {
@@ -33,6 +35,11 @@ export async function mergeBeforeCloudPush<E>(
   deps: MergeBeforePushDeps<E>,
 ): Promise<MergeBeforePushResult> {
   const readLatestLocal = () => (deps.getCurrentDoc ? deps.getCurrentDoc() : deps.currentDoc);
+  if (deps.replaceCloud) {
+    const localDoc = readLatestLocal();
+    await deps.push();
+    return { merged: false, doc: localDoc };
+  }
   let merged = readLatestLocal();
   let didMerge = false;
   try {

@@ -1102,4 +1102,48 @@ describe('Cloud Sync & Merge Core', () => {
     const { doc: imported } = await importWorkbookXlsx(xlsxBytes, 'roundtrip.xlsx');
     expect(imported.items.some((it) => it.ticketNo === 'HD-77441')).toBe(true);
   });
+
+  it('skips cloud pull/merge and pushes local document directly when replaceCloud is true', async () => {
+    const localDoc = createEmptyVault();
+    localDoc.memos = [
+      {
+        id: 'm-fresh',
+        number: 'СЗ-100',
+        department: 'Цех 1',
+        createdAt: '2026-12-24T12:00:00.000Z',
+        updatedAt: '2026-12-24T12:00:00.000Z',
+      },
+    ];
+    let pullCalls = 0;
+    let decryptCalls = 0;
+    let mergeCalls = 0;
+    let pushCalls = 0;
+
+    const result = await mergeBeforeCloudPush({
+      replaceCloud: true,
+      pull: async () => {
+        pullCalls += 1;
+        return { envelope: 'old-cloud' };
+      },
+      decrypt: async () => {
+        decryptCalls += 1;
+        return createDemoVault();
+      },
+      currentDoc: localDoc,
+      getCurrentDoc: () => localDoc,
+      onMerged: async () => {
+        mergeCalls += 1;
+      },
+      push: async () => {
+        pushCalls += 1;
+      },
+    });
+
+    expect(pullCalls).toBe(0);
+    expect(decryptCalls).toBe(0);
+    expect(mergeCalls).toBe(0);
+    expect(pushCalls).toBe(1);
+    expect(result.merged).toBe(false);
+    expect(result.doc).toBe(localDoc);
+  });
 });

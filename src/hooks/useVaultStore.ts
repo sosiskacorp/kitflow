@@ -262,7 +262,11 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
   }, [storage, persistSession, refreshCloudVaultBytes]);
 
   const pushCurrentEnvelope = useCallback(
-    async (cfg: FirebaseCloudConfig, user: CloudUser) => {
+    async (
+      cfg: FirebaseCloudConfig,
+      user: CloudUser,
+      options?: { replaceCloud?: boolean },
+    ) => {
       const hdr = headerRef.current;
       const dek = dekRef.current;
       const currentDoc = docRef.current;
@@ -294,6 +298,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
             await storage.saveDocument(dek, merged);
           },
           push: sendLocalEnvelope,
+          replaceCloud: options?.replaceCloud,
         });
       }
       const ts = new Date().toISOString();
@@ -410,7 +415,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     async (
       updater: (prev: VaultDocument) => VaultDocument,
       audit?: { action: string; entityType: string; entityId: string; summary: string },
-      options?: { immediate?: boolean },
+      options?: { immediate?: boolean; replaceCloud?: boolean },
     ) => {
       const current = docRef.current ?? doc;
       if (!current || !dekRef.current) return;
@@ -429,14 +434,16 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       setDoc(next);
       docRef.current = next;
       await persistDoc(next);
-      if (options?.immediate && cloudConfigRef.current && cloudUserRef.current) {
+      if ((options?.immediate || options?.replaceCloud) && cloudConfigRef.current && cloudUserRef.current) {
         if (pushTimerRef.current !== null) {
           window.clearTimeout(pushTimerRef.current);
           pushTimerRef.current = null;
         }
         setSyncStatus('syncing');
         try {
-          await pushCurrentEnvelope(cloudConfigRef.current, cloudUserRef.current);
+          await pushCurrentEnvelope(cloudConfigRef.current, cloudUserRef.current, {
+            replaceCloud: options.replaceCloud,
+          });
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Ошибка синхронизации';
           setSyncStatus('error');
