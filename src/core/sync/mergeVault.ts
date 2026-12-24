@@ -1,7 +1,9 @@
 import type {
   AuditEntry,
   LineItem,
+  MatchingRule,
   RequestMemo,
+  Supplier,
   Tombstone,
   TombstoneKind,
   VaultDocument,
@@ -80,6 +82,20 @@ export function isPlaceholderMemoNumber(value?: string): boolean {
   return normalized.length === 0 || PLACEHOLDER_MEMO_NUMBERS.has(normalized);
 }
 
+/** Нормализованный текстовый ключ: обрезка, схлопывание пробелов, нижний регистр, ё→е. */
+export function normalizeTextKey(value?: string): string {
+  return (value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+    .replace(/ё/g, 'е');
+}
+
+/** Нормализованное название поставщика — ключ для склейки дублей. */
+export function normalizeSupplierName(value?: string): string {
+  return normalizeTextKey(value);
+}
+
 function hasValue(value: unknown): boolean {
   if (value === undefined || value === null) return false;
   if (typeof value === 'string') return value.trim().length > 0;
@@ -122,6 +138,15 @@ function pickCanonical<T extends { id: string; createdAt: string }>(group: T[]):
   })[0];
 }
 
+/** Каноническая запись группы без дат (поставщики, правила): самая полная, затем по id. */
+function pickCanonicalByCompleteness<T extends { id: string }>(group: T[]): T {
+  return [...group].sort((a, b) => {
+    const byCompleteness = completenessOf(b) - completenessOf(a);
+    if (byCompleteness !== 0) return byCompleteness;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  })[0];
+}
+
 /** Ключ «одинаковой» позиции внутри заявки. */
 export function itemIdentityKey(
   item: Pick<LineItem, 'name' | 'size' | 'qty' | 'unit' | 'article'>,
@@ -139,9 +164,45 @@ export function itemIdentityKey(
  * Склейка дублей: заявки с одинаковым нормализованным номером схлопываются в одну
  * каноническую (id канонической сохраняется, позиции перенаправляются на неё,
  * недостающие поля добираются из дублей), одинаковые позиции внутри заявки — тоже.
+ * Поставщики склеиваются по нормализованному названию (ссылки из правил и позиций
+ * перенаправляются на канонический id), правила — по нормализованному ключевому слову
+ * и тому же основному поставщику.
  * Функция идемпотентна: повторный вызов не меняет результат.
  */
 export function normalizeVaultDocument(doc: VaultDocument): VaultDocument {
+  // Поставщики: дубли с одинаковым нормализованным названием (созданные на разных
+  // устройствах с разными id) схлопываются в одну каноническую запись.
+  const supplierGroups = new Map<string, Supplier[]>();
+  const supplierGroupOrder: string[] = [];
+  for (const supplier of doc.suppliers) {
+    const normalized = normalizeSupplierName(supplier.name);
+    const key = normalized ? `name:${normalized}` : `id:${supplier.id}`;
+    const group = supplierGroups.get(key);
+    if (group) {
+      group.push(supplier);
+    } else {
+      supplierGroups.set(key, [supplier]);
+      supplierGroupOrder.push(key);
+    }
+  }
+
+  const supplierIdRemap = new Map<string, string>();
+  const suppliers: Supplier[] = [];
+  for (const key of supplierGroupOrder) {
+    const group = supplierGroups.get(key) ?? [];
+    if (group.length === 0) continue;
+    const canonical = pickCanonicalByCompleteness(group);
+    let merged: Supplier = canonical;
+    for (const other of group) {
+      if (other.id === canonical.id) continue;
+      merged = fillMissingFields(merged, other);
+      supplierIdRemap.set(other.id, canonical.id);
+    }
+    suppliers.push(merged);
+  }
+
+  const remapSupplierId = (id: string): string => supplierIdRemap.get(id) ?? id;
+
   const memoGroups = new Map<string, RequestMemo[]>();
   const groupOrder: string[] = [];
   for (const memo of doc.memos) {
@@ -183,24 +244,69 @@ export function normalizeVaultDocument(doc: VaultDocument): VaultDocument {
   const itemIndex = new Map<string, number>();
   for (const item of doc.items) {
     const memoId = memoIdRemap.get(item.memoId) ?? item.memoId;
-    const key = `${memoId}::${itemIdentityKey(item)}`;
+    const remappedItem: LineItem = { ...item, memoId };
+    if (item.supplierId !== undefined) {
+      remappedItem.supplierId = remapSupplierId(item.supplierId);
+    }
+    if (item.overrideSupplierId !== undefined) {
+      remappedItem.overrideSupplierId = remapSupplierId(item.overrideSupplierId);
+    }
+    const key = `${memoId}::${itemIdentityKey(remappedItem)}`;
     const existingIndex = itemIndex.get(key);
     if (existingIndex === undefined) {
       itemIndex.set(key, items.length);
-      items.push({ ...item, memoId });
+      items.push(remappedItem);
       continue;
     }
-    let merged = fillMissingFields(items[existingIndex], item);
-    if (toTimeMs(item.updatedAt) > toTimeMs(merged.updatedAt)) {
-      merged = { ...merged, updatedAt: item.updatedAt };
+    let merged = fillMissingFields(items[existingIndex], remappedItem);
+    if (toTimeMs(remappedItem.updatedAt) > toTimeMs(merged.updatedAt)) {
+      merged = { ...merged, updatedAt: remappedItem.updatedAt };
     }
-    if (toTimeMs(item.createdAt) < toTimeMs(merged.createdAt)) {
-      merged = { ...merged, createdAt: item.createdAt };
+    if (toTimeMs(remappedItem.createdAt) < toTimeMs(merged.createdAt)) {
+      merged = { ...merged, createdAt: remappedItem.createdAt };
     }
     items[existingIndex] = merged;
   }
 
-  return { ...doc, tombstones: doc.tombstones ?? [], memos, items };
+  // Правила: перенаправляем ссылки на канонических поставщиков и склеиваем дубли
+  // с одинаковым нормализованным ключевым словом и тем же основным поставщиком.
+  const ruleGroups = new Map<string, MatchingRule[]>();
+  const ruleGroupOrder: string[] = [];
+  for (const rule of doc.rules) {
+    const remappedRule: MatchingRule = {
+      ...rule,
+      primarySupplierId: remapSupplierId(rule.primarySupplierId),
+    };
+    if (rule.alternativeSupplierId !== undefined) {
+      remappedRule.alternativeSupplierId = remapSupplierId(rule.alternativeSupplierId);
+    }
+    const keyword = normalizeTextKey(remappedRule.keyword);
+    const key = keyword
+      ? `kw:${keyword}|${remappedRule.primarySupplierId}`
+      : `id:${remappedRule.id}`;
+    const group = ruleGroups.get(key);
+    if (group) {
+      group.push(remappedRule);
+    } else {
+      ruleGroups.set(key, [remappedRule]);
+      ruleGroupOrder.push(key);
+    }
+  }
+
+  const rules: MatchingRule[] = [];
+  for (const key of ruleGroupOrder) {
+    const group = ruleGroups.get(key) ?? [];
+    if (group.length === 0) continue;
+    const canonical = pickCanonicalByCompleteness(group);
+    let merged: MatchingRule = canonical;
+    for (const other of group) {
+      if (other.id === canonical.id) continue;
+      merged = fillMissingFields(merged, other);
+    }
+    rules.push(merged);
+  }
+
+  return { ...doc, tombstones: doc.tombstones ?? [], memos, items, suppliers, rules };
 }
 
 /** Ищет существующую заявку с тем же нормализованным номером. */
