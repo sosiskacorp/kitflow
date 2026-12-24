@@ -184,6 +184,17 @@ export const AuditEntrySchema = z.object({
 });
 export type AuditEntry = z.infer<typeof AuditEntrySchema>;
 
+export const TombstoneKindSchema = z.enum(['memo', 'item', 'rule', 'supplier']);
+export type TombstoneKind = z.infer<typeof TombstoneKindSchema>;
+
+/** Надгробие удалённой записи: не даёт ей вернуться при синхронизации с другим устройством. */
+export const TombstoneSchema = z.object({
+  id: z.string(),
+  kind: TombstoneKindSchema,
+  deletedAt: z.string(),
+});
+export type Tombstone = z.infer<typeof TombstoneSchema>;
+
 export const VaultDocumentSchema = z.object({
   schemaVersion: z.literal(1),
   updatedAt: z.string(),
@@ -191,6 +202,7 @@ export const VaultDocumentSchema = z.object({
   items: z.array(LineItemSchema),
   suppliers: z.array(SupplierSchema),
   rules: z.array(MatchingRuleSchema),
+  tombstones: z.array(TombstoneSchema).default([]),
   signature: SignatureSettingsSchema,
   limits: LimitSettingsSchema,
   security: SecuritySettingsSchema,

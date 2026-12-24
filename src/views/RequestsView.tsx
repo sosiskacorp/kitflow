@@ -34,6 +34,7 @@ import {
 } from '../core/domain/schema';
 import { matchSupplierForItem, type MatchResult } from '../core/matching/matcher';
 import { importWorkbookXlsx } from '../core/parsers/xlsxImporter';
+import { recordTombstone } from '../core/sync/mergeVault';
 
 interface RequestsViewProps {
   doc: VaultDocument;
@@ -485,6 +486,7 @@ export function RequestsView({
       (prev) => ({
         ...prev,
         items: prev.items.filter((x) => x.id !== it.id),
+        tombstones: recordTombstone(prev.tombstones, 'item', it.id),
       }),
       {
         action: 'ITEM_DELETED',

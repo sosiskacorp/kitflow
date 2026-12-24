@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Plus, Search, Trash2 } from 'lucide-react';
 import { makeId, type VaultDocument } from '../core/domain/schema';
 import { matchSupplierForItem } from '../core/matching/matcher';
+import { recordTombstone } from '../core/sync/mergeVault';
 
 interface CatalogViewProps {
   doc: VaultDocument;
@@ -70,6 +71,40 @@ export function CatalogView({ doc, onUpdateDoc, onNotify }: CatalogViewProps) {
     setGrp('');
     setHint('');
     onNotify('Правило добавлено в Справочник');
+  };
+
+  const handleDeleteRule = async (rule: { id: string; keyword: string }) => {
+    await onUpdateDoc(
+      (prev) => ({
+        ...prev,
+        rules: prev.rules.filter((x) => x.id !== rule.id),
+        tombstones: recordTombstone(prev.tombstones, 'rule', rule.id),
+      }),
+      {
+        action: 'RULE_DELETED',
+        entityType: 'rule',
+        entityId: rule.id,
+        summary: `Правило «${rule.keyword}» удалено`,
+      },
+    );
+    onNotify('Правило удалено');
+  };
+
+  const handleDeleteSupplier = async (supplier: { id: string; name: string }) => {
+    await onUpdateDoc(
+      (prev) => ({
+        ...prev,
+        suppliers: prev.suppliers.filter((x) => x.id !== supplier.id),
+        tombstones: recordTombstone(prev.tombstones, 'supplier', supplier.id),
+      }),
+      {
+        action: 'SUPPLIER_DELETED',
+        entityType: 'supplier',
+        entityId: supplier.id,
+        summary: `Удалён поставщик «${supplier.name}»`,
+      },
+    );
+    onNotify('Поставщик удалён');
   };
 
   const handleAddSupplier = async (e: React.FormEvent) => {
@@ -233,12 +268,7 @@ export function CatalogView({ doc, onUpdateDoc, onNotify }: CatalogViewProps) {
                         <button
                           className="btn btn-sm"
                           style={{ padding: '3px 6px', color: 'var(--danger)' }}
-                          onClick={() =>
-                            void onUpdateDoc((prev) => ({
-                              ...prev,
-                              rules: prev.rules.filter((x) => x.id !== r.id),
-                            }))
-                          }
+                          onClick={() => void handleDeleteRule(r)}
                         >
                           <Trash2 size={13} />
                         </button>
@@ -303,6 +333,7 @@ export function CatalogView({ doc, onUpdateDoc, onNotify }: CatalogViewProps) {
                     <th>E-mail</th>
                     <th>Договор</th>
                     <th>Фраза в письме</th>
+                    <th style={{ width: 44 }} />
                   </tr>
                 </thead>
                 <tbody>
@@ -347,6 +378,15 @@ export function CatalogView({ doc, onUpdateDoc, onNotify }: CatalogViewProps) {
                             }))
                           }
                         />
+                      </td>
+                      <td>
+                        <button
+                          className="btn btn-sm"
+                          style={{ padding: '3px 6px', color: 'var(--danger)' }}
+                          onClick={() => void handleDeleteSupplier(s)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
                       </td>
                     </tr>
                   ))}
