@@ -299,6 +299,7 @@ export function App() {
               onUpdateDoc={vault.updateDoc}
               onPutAttachment={vault.putEncryptedAttachment}
               onNotify={vault.notify}
+              productCards={vault.cards}
             />
           )}
           {tab === 'letters' && (
