@@ -122,6 +122,7 @@ export const SupplierSchema = z.object({
   contractNo: z.string().default(''),
   contractDate: z.string().optional(), // YYYY-MM-DD
   sortOrder: z.number().int().default(100),
+  updatedAt: z.string().optional(), // выставляется при восстановлении после удаления
 });
 export type Supplier = z.infer<typeof SupplierSchema>;
 
@@ -132,6 +133,7 @@ export const MatchingRuleSchema = z.object({
   primarySupplierId: z.string(),
   alternativeSupplierId: z.string().optional(),
   hint: z.string().default(''),
+  updatedAt: z.string().optional(), // выставляется при восстановлении после удаления
 });
 export type MatchingRule = z.infer<typeof MatchingRuleSchema>;
 

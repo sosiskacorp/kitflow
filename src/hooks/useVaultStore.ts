@@ -45,12 +45,25 @@ const AAD_DOC = 'records:vault-doc-v1:v1';
 const BIOMETRIC_HANDLE_KEY = 'siz_vault_webauthn_handle';
 const LOCK_ON_HIDDEN_KEY = 'kitflow-lock-on-hidden';
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface ToastState {
+  message: string;
+  action?: ToastAction;
+}
+
+const TOAST_DURATION_MS = 3200;
+const TOAST_ACTION_DURATION_MS = 8000;
+
 export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
   const [state, setState] = useState<VaultState>('loading');
   const [doc, setDoc] = useState<VaultDocument | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
   const [privacyMode, setPrivacyMode] = useState(false);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricCredentialId, setBiometricCredentialId] = useState<string | null>(() => {
@@ -117,11 +130,21 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
   cloudUserRef.current = cloudUser;
   docRef.current = doc;
 
-  const notify = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 3200);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const notify = useCallback((msg: string, action?: ToastAction) => {
+    const next: ToastState = action ? { message: msg, action } : { message: msg };
+    setToast(next);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(
+      () => {
+        toastTimerRef.current = null;
+        setToast((prev) => (prev === next ? null : prev));
+      },
+      action ? TOAST_ACTION_DURATION_MS : TOAST_DURATION_MS,
+    );
   }, []);
 
   // Bootstrap: check for active persisted session (so F5 / reload stays logged in)
@@ -370,8 +393,9 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       audit?: { action: string; entityType: string; entityId: string; summary: string },
       options?: { immediate?: boolean },
     ) => {
-      if (!doc || !dekRef.current) return;
-      let next = updater(doc);
+      const current = docRef.current ?? doc;
+      if (!current || !dekRef.current) return;
+      let next = updater(current);
       next.updatedAt = new Date().toISOString();
       if (audit) {
         const nextLog = await appendAuditEntry(

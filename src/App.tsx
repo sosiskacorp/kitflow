@@ -487,7 +487,20 @@ export function App() {
         </div>
       )}
 
-      {vault.toast && <div className="toast">{vault.toast}</div>}
+      {vault.toast && (
+        <div className="toast" role="status">
+          <span>{vault.toast.message}</span>
+          {vault.toast.action && (
+            <button
+              type="button"
+              className="toast-action"
+              onClick={() => vault.toast?.action?.onClick()}
+            >
+              {vault.toast.action.label}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -24,6 +24,16 @@ export function recordTombstone(
   return [...rest, { id, kind, deletedAt }];
 }
 
+/** Снимает надгробия указанных записей (например, при отмене удаления). */
+export function removeTombstones(
+  tombstones: Tombstone[] | undefined,
+  kind: TombstoneKind,
+  ids: Iterable<string>,
+): Tombstone[] {
+  const idSet = new Set(ids);
+  return (tombstones ?? []).filter((t) => !(t.kind === kind && idSet.has(t.id)));
+}
+
 function tombstoneKey(kind: TombstoneKind, id: string): string {
   return `${kind}:${id}`;
 }
@@ -376,7 +386,35 @@ export function mergeVaultDocuments(
   const remoteIsNewer = remoteMs > localMs;
   const newer = remoteIsNewer ? remote : local;
 
-  const tombstones = mergeTombstones(local.tombstones, remote.tombstones);
+  const mergedMemos = mergeVersionedById(local.memos, remote.memos);
+  const mergedItems = mergeVersionedById(local.items, remote.items);
+  const mergedSuppliers = mergeSimpleById(local.suppliers, remote.suppliers, remoteIsNewer);
+  const mergedRules = mergeSimpleById(local.rules, remote.rules, remoteIsNewer);
+
+  // Восстановленная запись (отмена удаления) новее своего надгробия — надгробие снимаем,
+  // чтобы после слияния с устройством, где удаление ещё помнят, запись не пропала снова.
+  const entityUpdatedAtMs = (kind: TombstoneKind, id: string): number | null => {
+    if (kind === 'memo') {
+      const found = mergedMemos.find((m) => m.id === id);
+      return found ? toTimeMs(found.updatedAt) : null;
+    }
+    if (kind === 'item') {
+      const found = mergedItems.find((it) => it.id === id);
+      return found ? toTimeMs(found.updatedAt) : null;
+    }
+    if (kind === 'supplier') {
+      const found = mergedSuppliers.find((s) => s.id === id);
+      return found ? toTimeMs(found.updatedAt) : null;
+    }
+    const found = mergedRules.find((r) => r.id === id);
+    return found ? toTimeMs(found.updatedAt) : null;
+  };
+  const tombstones = mergeTombstones(local.tombstones, remote.tombstones).filter((t) => {
+    const entityMs = entityUpdatedAtMs(t.kind, t.id);
+    if (entityMs === null) return true;
+    return entityMs <= toTimeMs(t.deletedAt);
+  });
+
   const deletedKeys = new Set(tombstones.map((t) => tombstoneKey(t.kind, t.id)));
   const alive = <T extends { id: string }>(list: T[], kind: TombstoneKind): T[] =>
     list.filter((entity) => !deletedKeys.has(tombstoneKey(kind, entity.id)));
@@ -388,12 +426,10 @@ export function mergeVaultDocuments(
   return normalizeVaultDocument({
     schemaVersion: 1,
     updatedAt: newer.updatedAt,
-    memos: alive(mergeVersionedById(local.memos, remote.memos), 'memo'),
-    items: alive(mergeVersionedById(local.items, remote.items), 'item').filter(
-      (item) => !deletedMemoIds.has(item.memoId),
-    ),
-    suppliers: alive(mergeSimpleById(local.suppliers, remote.suppliers, remoteIsNewer), 'supplier'),
-    rules: alive(mergeSimpleById(local.rules, remote.rules, remoteIsNewer), 'rule'),
+    memos: alive(mergedMemos, 'memo'),
+    items: alive(mergedItems, 'item').filter((item) => !deletedMemoIds.has(item.memoId)),
+    suppliers: alive(mergedSuppliers, 'supplier'),
+    rules: alive(mergedRules, 'rule'),
     tombstones,
     signature: newer.signature,
     limits: newer.limits,
