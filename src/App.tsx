@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   Calculator,
   ClipboardList,
@@ -20,6 +21,8 @@ import {
 } from 'lucide-react';
 import { VaultGate } from './components/VaultGate';
 import { isActiveForOrder } from './core/domain/schema';
+import { CLOUD_VAULT_LIMIT_BYTES } from './core/sync/firebaseSync';
+import { measureVaultSize, vaultLimitLevel } from './core/sync/vaultSize';
 import { useVaultStore } from './hooks/useVaultStore';
 import { CatalogView } from './views/CatalogView';
 import { DashboardView } from './views/DashboardView';
@@ -134,6 +137,28 @@ export function App() {
   const activeCount = doc.items.filter((it) => isActiveForOrder(it.status)).length;
   const partialCount = doc.items.filter((it) => it.status === 'partial_received').length;
   const currentMeta = NAV_ITEMS.find((n) => n.id === tab)!;
+
+  // Предупреждение о заполнении облачной копии — видно на любой вкладке, если облако настроено
+  const cloudBytes = vault.cloudVaultBytes;
+  const cloudLimitKb = Math.round(CLOUD_VAULT_LIMIT_BYTES / 1024);
+  const cloudLevel = cloudBytes === null ? 'ok' : vaultLimitLevel(cloudBytes);
+  const showCloudBanner =
+    Boolean(vault.cloudConfig && vault.cloudUser) && cloudBytes !== null && cloudLevel !== 'ok';
+  const cloudPct =
+    cloudBytes === null
+      ? 0
+      : Math.min(100, Math.floor((cloudBytes / CLOUD_VAULT_LIMIT_BYTES) * 100));
+  const cloudUsedKb = cloudBytes === null ? 0 : Math.round(cloudBytes / 1024);
+  const sizeParts = measureVaultSize(doc);
+  const biggestPart = (
+    [
+      ['журнал аудита', sizeParts.auditLog],
+      ['позиции', sizeParts.items],
+      ['заявки', sizeParts.memos],
+      ['надгробия удалённых', sizeParts.tombstones],
+      ['прочее', sizeParts.rest],
+    ] as [string, number][]
+  ).sort((a, b) => b[1] - a[1])[0];
 
   return (
     <div className={`app-shell ${vault.privacyMode ? 'privacy-active' : ''}`}>
@@ -276,6 +301,20 @@ export function App() {
         </header>
 
         <main className="content">
+          {showCloudBanner && (
+            <div
+              className={`alert ${cloudLevel === 'critical' ? 'alert-danger' : 'alert-warn'}`}
+              role="status"
+              style={{ marginBottom: 12 }}
+            >
+              <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+              <span>
+                Облачная копия занимает {cloudPct}% лимита ({cloudUsedKb} из {cloudLimitKb} КБ). При
+                100% синхронизация перестанет сохранять изменения. Больше всего места:{' '}
+                {biggestPart[0]} — {Math.round(biggestPart[1] / 1024)} КБ.
+              </span>
+            </div>
+          )}
           {tab === 'dashboard' && (
             <DashboardView doc={doc} onNavigate={(t) => selectTab(t as TabId)} />
           )}
@@ -318,6 +357,7 @@ export function App() {
               lockOnHidden={vault.lockOnHidden}
               onSetLockOnHidden={vault.setLockOnHidden}
               cloudUser={vault.cloudUser}
+              cloudVaultBytes={vault.cloudVaultBytes}
               syncStatus={vault.syncStatus}
               lastSyncedAt={vault.lastSyncedAt}
               syncError={vault.syncError}

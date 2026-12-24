@@ -86,6 +86,8 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('local');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
+  // Длина ciphertext локальной зашифрованной копии — именно она уходит в облачный документ.
+  const [cloudVaultBytes, setCloudVaultBytes] = useState<number | null>(null);
 
   // Non-extractable DEK lives strictly in RAM while unlocked
   const dekRef = useRef<CryptoKey | null>(null);
@@ -129,6 +131,15 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
   cloudConfigRef.current = cloudConfig;
   cloudUserRef.current = cloudUser;
   docRef.current = doc;
+
+  const refreshCloudVaultBytes = useCallback(async () => {
+    try {
+      const env = await storage.getRawEnvelope();
+      setCloudVaultBytes(env ? env.ciphertext.length : null);
+    } catch {
+      // Размер облачной копии — вспомогательная информация, ошибку не показываем
+    }
+  }, [storage]);
 
   const toastTimerRef = useRef<number | null>(null);
 
@@ -181,6 +192,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
               setDoc(loaded);
               setCards(loadedCards);
               setPrivacyMode(loaded.security.privacyModeDefault);
+              void refreshCloudVaultBytes();
               setState('ready');
 
               const cfg = cloudConfigRef.current;
@@ -218,6 +230,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
                         setDoc(merged);
                         docRef.current = merged;
                         await storage.saveDocument(dekRef.current, merged);
+                        void refreshCloudVaultBytes();
                       }
                     }
                   } catch {
@@ -244,7 +257,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     return () => {
       active = false;
     };
-  }, [storage, persistSession]);
+  }, [storage, persistSession, refreshCloudVaultBytes]);
 
   const pushCurrentEnvelope = useCallback(
     async (cfg: FirebaseCloudConfig, user: CloudUser) => {
@@ -254,6 +267,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       const sendLocalEnvelope = async () => {
         const rawEnv = await storage.getRawEnvelope();
         if (!hdr || !rawEnv) return;
+        setCloudVaultBytes(rawEnv.ciphertext.length);
         await cloudPushEncryptedVault(cfg, user.uid, {
           v: 1,
           updatedAt: new Date().toISOString(),
@@ -329,6 +343,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       setSyncStatus('local');
       setSyncError(null);
       setDoc(null);
+      setCloudVaultBytes(null);
       setError(null);
       setState(headerRef.current ? 'unlock' : 'create');
     };
@@ -383,8 +398,9 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       const dek = dekRef.current;
       if (!dek) throw new Error('Сессия заблокирована.');
       await storage.saveDocument(dek, next);
+      await refreshCloudVaultBytes();
     },
-    [storage],
+    [storage, refreshCloudVaultBytes],
   );
 
   const updateDoc = useCallback(
@@ -453,6 +469,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         lastActivityRef.current = Date.now();
         setDoc(initial);
         setPrivacyMode(initial.security.privacyModeDefault);
+        void refreshCloudVaultBytes();
         setState('ready');
         notify('Рабочее пространство создано');
       } catch (err) {
@@ -461,7 +478,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setBusy(false);
       }
     },
-    [storage, notify, persistSession],
+    [storage, notify, persistSession, refreshCloudVaultBytes],
   );
 
   const unlockVault = useCallback(
@@ -480,6 +497,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setDoc(loaded);
         setCards(loadedCards);
         setPrivacyMode(loaded.security.privacyModeDefault);
+        void refreshCloudVaultBytes();
         setState('ready');
         notify('Вход выполнен');
       } catch (err) {
@@ -488,7 +506,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setBusy(false);
       }
     },
-    [storage, notify, persistSession],
+    [storage, notify, persistSession, refreshCloudVaultBytes],
   );
 
   const unlockWithBiometric = useCallback(async () => {
@@ -548,6 +566,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         dekRef.current = dek;
         lastActivityRef.current = Date.now();
         setDoc(finalDoc);
+        void refreshCloudVaultBytes();
         setState('ready');
         notify('Резервная копия восстановлена');
       } catch (err) {
@@ -556,7 +575,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setBusy(false);
       }
     },
-    [storage, notify, persistSession],
+    [storage, notify, persistSession, refreshCloudVaultBytes],
   );
 
   const changePassphrase = useCallback(
@@ -587,6 +606,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     setBiometricCredentialId(null);
     await storage.destroyVault();
     setDoc(null);
+    setCloudVaultBytes(null);
     setState('create');
     notify('Локальные данные очищены');
   }, [storage, notify]);
@@ -753,6 +773,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setPrivacyMode(finalDoc.security.privacyModeDefault);
         setLastSyncedAt(new Date().toISOString());
         setSyncStatus((prev) => (prev === 'error' ? 'error' : 'synced'));
+        void refreshCloudVaultBytes();
         setState('ready');
         notify('Вход выполнен');
       } catch (err) {
@@ -764,7 +785,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
         setBusy(false);
       }
     },
-    [storage, notify, persistSession],
+    [storage, notify, persistSession, refreshCloudVaultBytes],
   );
 
   const syncNow = useCallback(async () => {
@@ -789,6 +810,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       setDoc(nextDoc);
       docRef.current = nextDoc;
       await storage.saveDocument(dek, nextDoc);
+      await refreshCloudVaultBytes();
       await pushCurrentEnvelope(cfg, user);
       // Sync encrypted product cards too
       const localCards = await storage.loadAllCards(dek);
@@ -818,7 +840,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
       setSyncError(msg);
       notify(msg);
     }
-  }, [storage, pushCurrentEnvelope, notify]);
+  }, [storage, pushCurrentEnvelope, notify, refreshCloudVaultBytes]);
 
   const saveProductCard = useCallback(
     async (card: ProductCard) => {
@@ -926,6 +948,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     syncStatus,
     lastSyncedAt,
     syncError,
+    cloudVaultBytes,
     cloudLogin,
     syncNow,
     notify,
