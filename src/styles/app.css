@@ -1899,3 +1899,43 @@ button {
 .queue-pill-close:hover {
   opacity: 1;
 }
+
+/* Autocomplete dropdown */
+.ac-menu {
+  z-index: 1200;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md);
+  padding: 4px;
+  margin: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.ac-menu li {
+  padding: 5px 8px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ac-menu li.active {
+  background: var(--accent-soft);
+}
+
+.ac-menu li .hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ac-menu mark {
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
+}

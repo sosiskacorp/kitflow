@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { AutocompleteInput, type AutocompleteSuggestion } from '../components/AutocompleteInput';
 import { ScanViewer } from '../components/ScanViewer';
 import { sha256Hex } from '../core/crypto/encoding';
 import {
@@ -27,6 +28,7 @@ import {
   VAT_RATE_OPTIONS,
   type AttachmentRef,
   type LineItem,
+  type ProductCard,
   type VaultDocument,
 } from '../core/domain/schema';
 import { detectDuplicates, matchSupplierForItem } from '../core/matching/matcher';
@@ -60,6 +62,8 @@ interface ImportViewProps {
   ) => Promise<void>;
   onPutAttachment: (id: string, bytes: Uint8Array) => Promise<void>;
   onNotify: (msg: string) => void;
+  /** Карточки товаров (для подсказок наименований при ручном добавлении). */
+  productCards?: Record<string, ProductCard>;
 }
 
 type ImportMode = 'memo' | 'invoice' | 'upd';
@@ -163,11 +167,24 @@ function formatQueuePillLabel(qd: QueuedImportDoc, index: number): string {
   return `${n}. СЗ ${qd.parsed.memoNumber || 'б/н'} · ${qd.parsed.items.length} поз.`;
 }
 
+function ruPlural(n: number, one: string, few: string, many: string): string {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+  return many;
+}
+
+function compareSizeLabels(a: string, b: string): number {
+  return a.localeCompare(b, 'ru', { numeric: true, sensitivity: 'base' });
+}
+
 export function ImportView({
   doc,
   onUpdateDoc,
   onPutAttachment,
   onNotify,
+  productCards,
 }: ImportViewProps) {
   const [defaultMode, setDefaultMode] = useState<ImportMode>('memo');
   const [dragOver, setDragOver] = useState(false);
@@ -184,6 +201,82 @@ export function ImportView({
       ),
     [doc.items],
   );
+
+  const nameSuggestions = useMemo<AutocompleteSuggestion[]>(() => {
+    const map = new Map<string, { name: string; sizes: Set<string>; units: Set<string> }>();
+    const ensure = (raw: string) => {
+      const name = raw.trim();
+      if (!name) return undefined;
+      const key = name.toLowerCase();
+      let entry = map.get(key);
+      if (!entry) {
+        entry = { name, sizes: new Set(), units: new Set() };
+        map.set(key, entry);
+      }
+      return entry;
+    };
+    for (const it of doc.items) {
+      const entry = ensure(it.name);
+      if (!entry) continue;
+      if (it.size?.trim()) entry.sizes.add(it.size.trim());
+      if (it.unit?.trim()) entry.units.add(it.unit.trim());
+    }
+    for (const card of Object.values(productCards ?? {})) {
+      ensure(card.displayName);
+    }
+    return Array.from(map.values())
+      .map((entry) => {
+        const parts: string[] = [];
+        if (entry.sizes.size > 0) {
+          parts.push(`размеры: ${Array.from(entry.sizes).sort(compareSizeLabels).join(', ')}`);
+        }
+        if (entry.units.size > 0) {
+          parts.push(
+            Array.from(entry.units)
+              .sort((a, b) => a.localeCompare(b, 'ru'))
+              .join(', '),
+          );
+        }
+        return { value: entry.name, hint: parts.join(' · ') || undefined };
+      })
+      .sort((a, b) => a.value.localeCompare(b.value, 'ru'));
+  }, [doc.items, productCards]);
+
+  const sizeSuggestionsFor = (name: string): AutocompleteSuggestion[] => {
+    const key = name.trim().toLowerCase();
+    const scoped = new Map<string, number>();
+    const all = new Map<string, number>();
+    for (const it of doc.items) {
+      const size = it.size?.trim();
+      if (!size) continue;
+      all.set(size, (all.get(size) ?? 0) + 1);
+      if (key && it.name.trim().toLowerCase() === key) {
+        scoped.set(size, (scoped.get(size) ?? 0) + 1);
+      }
+    }
+    const source = scoped.size > 0 ? scoped : all;
+    return Array.from(source.entries())
+      .sort((a, b) => compareSizeLabels(a[0], b[0]))
+      .map(([value, count]) => ({
+        value,
+        hint: `встречался ${count} ${ruPlural(count, 'раз', 'раза', 'раз')}`,
+      }));
+  };
+
+  const applyNameSelection = (idx: number, name: string) => {
+    const key = name.trim().toLowerCase();
+    const sizes = new Set<string>();
+    const units = new Set<string>();
+    for (const it of doc.items) {
+      if (it.name.trim().toLowerCase() !== key) continue;
+      if (it.size?.trim()) sizes.add(it.size.trim());
+      if (it.unit?.trim()) units.add(it.unit.trim());
+    }
+    const patch: Partial<ParsedMemoItem> = {};
+    if (sizes.size === 1) patch.size = Array.from(sizes)[0];
+    if (units.size === 1) patch.unit = Array.from(units)[0];
+    if (Object.keys(patch).length > 0) updateMemoItem(idx, patch);
+  };
 
   const activeDoc = useMemo(
     () => queue.find((q) => q.id === activeDocId) ?? queue[0] ?? null,
@@ -1847,19 +1940,27 @@ export function ImportView({
                       return (
                         <tr key={idx}>
                           <td>
-                            <input
+                            <AutocompleteInput
                               className="input"
                               style={{ padding: '4px 6px' }}
                               value={it.name}
-                              onChange={(e) => updateMemoItem(idx, { name: e.target.value })}
+                              onChange={(v) => updateMemoItem(idx, { name: v })}
+                              onSelect={(v) => applyNameSelection(idx, v)}
+                              suggestions={nameSuggestions}
+                              maxItems={8}
                             />
                           </td>
                           <td>
-                            <input
+                            <AutocompleteInput
                               className="input"
                               style={{ padding: '4px 6px' }}
                               value={it.size ?? ''}
-                              onChange={(e) => updateMemoItem(idx, { size: e.target.value })}
+                              onChange={(v) => updateMemoItem(idx, { size: v })}
+                              suggestions={sizeSuggestionsFor(it.name)}
+                              placeholder="размер"
+                              openOnFocus
+                              maxItems={8}
+                              maxMenuWidth={220}
                             />
                           </td>
                           <td>
