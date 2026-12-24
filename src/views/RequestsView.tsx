@@ -498,6 +498,40 @@ export function RequestsView({
     onNotify('Позиция удалена');
   };
 
+  const handleDeleteMemo = async (memo: RequestMemo) => {
+    const memoItems = doc.items.filter((it) => it.memoId === memo.id);
+    const title = memo.number?.trim() || 'без номера';
+    const confirmed = window.confirm(
+      `Удалить заявку ${title} и все её позиции (${memoItems.length} шт.)? Это действие нельзя отменить.`,
+    );
+    if (!confirmed) return;
+    await onUpdateDoc(
+      (prev) => {
+        const removedIds = prev.items.filter((x) => x.memoId === memo.id).map((x) => x.id);
+        let tombstones = recordTombstone(prev.tombstones, 'memo', memo.id);
+        for (const id of removedIds) tombstones = recordTombstone(tombstones, 'item', id);
+        return {
+          ...prev,
+          memos: prev.memos.filter((m) => m.id !== memo.id),
+          items: prev.items.filter((x) => x.memoId !== memo.id),
+          tombstones,
+        };
+      },
+      {
+        action: 'MEMO_DELETED',
+        entityType: 'memo',
+        entityId: memo.id,
+        summary: `Удалена заявка ${title} (${memoItems.length} поз.)`,
+      },
+    );
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const it of memoItems) next.delete(it.id);
+      return next;
+    });
+    onNotify('Заявка удалена');
+  };
+
   const handleOpenAttachment = async (memo?: RequestMemo) => {
     if (!memo?.attachment) return;
     const bytes = await onGetAttachment(memo.attachment.id);
@@ -1116,6 +1150,16 @@ export function RequestsView({
                         onClick={() => void handleOpenAttachment(g.memo)}
                       >
                         <FileText size={13} /> Скан
+                      </button>
+                    )}
+                    {viewMode === 'by_memo' && g.memo && (
+                      <button
+                        className="btn btn-sm"
+                        title="Удалить заявку и все её позиции"
+                        style={{ padding: '4px 6px', color: 'var(--danger)' }}
+                        onClick={() => void handleDeleteMemo(g.memo!)}
+                      >
+                        <Trash2 size={13} />
                       </button>
                     )}
                     {viewMode === 'by_supplier' && g.supplierId && onNavigate && (

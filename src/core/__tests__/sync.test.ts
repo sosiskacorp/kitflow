@@ -363,6 +363,107 @@ describe('Cloud Sync & Merge Core', () => {
     expect(mergedReverse.items.map((it) => it.id)).toEqual([keptItem.id]);
   });
 
+  it('удалённая заявка и её позиции не возвращаются после слияния с копией другого устройства', () => {
+    const memo: RequestMemo = {
+      id: 'memo-del',
+      number: 'СЗ-700',
+      department: '',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    };
+    const otherMemo: RequestMemo = {
+      id: 'memo-keep',
+      number: 'СЗ-701',
+      department: '',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    };
+    const makeItem = (id: string, memoId: string, name: string): LineItem => ({
+      id,
+      memoId,
+      status: 'to_order',
+      name,
+      qty: 1,
+      unit: 'шт.',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    });
+    const itemA = makeItem('item-a', memo.id, 'Бумага А4');
+    const itemB = makeItem('item-b', memo.id, 'Картридж HP');
+    const otherItem = makeItem('item-other', otherMemo.id, 'Степлер');
+
+    const deviceB: VaultDocument = {
+      ...createEmptyVault(),
+      updatedAt: '2026-12-22T10:00:00.000Z',
+      memos: [memo, otherMemo],
+      items: [itemA, itemB, otherItem],
+    };
+    const deviceA: VaultDocument = {
+      ...createEmptyVault(),
+      updatedAt: '2026-12-22T11:00:00.000Z',
+      memos: [otherMemo],
+      items: [otherItem],
+      tombstones: [
+        { id: memo.id, kind: 'memo', deletedAt: '2026-12-22T11:00:00.000Z' },
+        { id: itemA.id, kind: 'item', deletedAt: '2026-12-22T11:00:00.000Z' },
+        { id: itemB.id, kind: 'item', deletedAt: '2026-12-22T11:00:00.000Z' },
+      ],
+    };
+
+    for (const merged of [
+      mergeVaultDocuments(deviceA, deviceB),
+      mergeVaultDocuments(deviceB, deviceA),
+    ]) {
+      expect(merged.memos.map((m) => m.id)).toEqual([otherMemo.id]);
+      expect(merged.items.map((it) => it.id)).toEqual([otherItem.id]);
+      expect(merged.tombstones).toHaveLength(3);
+    }
+  });
+
+  it('позиция, добавленная на другом устройстве в удалённую заявку, отбрасывается при слиянии', () => {
+    const memo: RequestMemo = {
+      id: 'memo-gone',
+      number: 'СЗ-710',
+      department: '',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    };
+    const lateItem: LineItem = {
+      id: 'item-late',
+      memoId: memo.id,
+      status: 'to_order',
+      name: 'Клей-карандаш',
+      qty: 2,
+      unit: 'шт.',
+      createdAt: '2026-12-23T09:00:00.000Z',
+      updatedAt: '2026-12-23T09:00:00.000Z',
+    };
+
+    // Устройство A удалило заявку целиком (надгробие только на саму заявку).
+    const deviceA: VaultDocument = {
+      ...createEmptyVault(),
+      updatedAt: '2026-12-22T11:00:00.000Z',
+      memos: [],
+      items: [],
+      tombstones: [{ id: memo.id, kind: 'memo', deletedAt: '2026-12-22T11:00:00.000Z' }],
+    };
+    // Устройство B позже добавило позицию в эту же заявку.
+    const deviceB: VaultDocument = {
+      ...createEmptyVault(),
+      updatedAt: '2026-12-23T10:00:00.000Z',
+      memos: [memo],
+      items: [lateItem],
+    };
+
+    for (const merged of [
+      mergeVaultDocuments(deviceA, deviceB),
+      mergeVaultDocuments(deviceB, deviceA),
+    ]) {
+      expect(merged.memos).toHaveLength(0);
+      expect(merged.items).toHaveLength(0);
+    }
+  });
+
   it('удалённые правила и поставщики не возвращаются, старые надгробия чистятся', () => {
     const base = createDemoVault();
     const supplierId = base.suppliers[0].id;
