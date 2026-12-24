@@ -18,6 +18,7 @@ import { exportVaultToXlsx } from '../core/exporters/xlsxExporter';
 import type { CloudUser } from '../core/sync/firebaseSync';
 import type { SyncStatus } from '../hooks/useVaultStore';
 import { downloadBytes, downloadText } from '../utils/download';
+import { APP_VERSION } from '../utils/version';
 
 interface SettingsViewProps {
   doc: VaultDocument;
@@ -483,6 +484,10 @@ export function SettingsView({
             Очистить все данные
           </button>
         </div>
+      </div>
+
+      <div className="muted" style={{ fontSize: 12, padding: '0 2px' }}>
+        Версия приложения: {APP_VERSION}
       </div>
     </>
   );
