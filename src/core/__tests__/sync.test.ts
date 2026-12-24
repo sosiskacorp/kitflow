@@ -17,7 +17,13 @@ import {
   normalizeVaultDocument,
 } from '../sync/mergeVault';
 import { mergeBeforeCloudPush } from '../sync/pushMerge';
-import type { LineItem, RequestMemo, VaultDocument } from '../domain/schema';
+import type {
+  LineItem,
+  MatchingRule,
+  RequestMemo,
+  Supplier,
+  VaultDocument,
+} from '../domain/schema';
 
 describe('Cloud Sync & Merge Core', () => {
   it('merges memos, items, suppliers, rules, and deduplicates audit logs', () => {
@@ -320,6 +326,172 @@ describe('Cloud Sync & Merge Core', () => {
     expect(normalizeVaultDocument(normalized)).toEqual(normalized);
     // Ищем по заглушке — не находим существующую заявку.
     expect(findMemoByNumber(normalized.memos, 'б/н')).toBeUndefined();
+  });
+
+  it('поставщики с одинаковым названием с разных устройств склеиваются, ссылки перенаправляются', () => {
+    const supplier = (id: string, name: string, extra: Partial<Supplier> = {}): Supplier => ({
+      id,
+      name,
+      workForm: 'Без договора, по счёту',
+      assortment: '',
+      email: '',
+      letterPhrase: 'Просим выставить счёт на оплату:',
+      hasContract: false,
+      contractNo: '',
+      sortOrder: 100,
+      ...extra,
+    });
+    const rule = (
+      id: string,
+      keyword: string,
+      primarySupplierId: string,
+      extra: Partial<MatchingRule> = {},
+    ): MatchingRule => ({
+      id,
+      keyword,
+      group: 'Прочее',
+      primarySupplierId,
+      hint: '',
+      ...extra,
+    });
+    const memo: RequestMemo = {
+      id: 'memo-1',
+      number: 'СЗ-101',
+      department: '',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    };
+    const item = (
+      id: string,
+      name: string,
+      extra: Partial<LineItem> = {},
+    ): LineItem => ({
+      id,
+      memoId: memo.id,
+      status: 'to_order',
+      name,
+      qty: 1,
+      unit: 'шт.',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+      ...extra,
+    });
+
+    // Устройство A завело поставщика «ООО «Берёзка»» (id sup-a), устройство B — того же
+    // поставщика другим id (sup-b) и с другим регистром/пробелами/«е» вместо «ё».
+    const deviceA: VaultDocument = {
+      ...createEmptyVault(),
+      updatedAt: '2026-12-21T09:00:00.000Z',
+      memos: [memo],
+      suppliers: [supplier('sup-a', 'ООО «Берёзка»', { email: 'zakaz@berezka.ru' })],
+      rules: [
+        rule('rule-a', 'Бумага', 'sup-a', { hint: 'офисная' }),
+        rule('rule-cart-a', 'Картридж', 'sup-a'),
+      ],
+      items: [
+        item('i-a', 'Бумага А4', {
+          supplierId: 'sup-a',
+          overrideSupplierId: 'sup-a',
+        }),
+      ],
+    };
+    const deviceB: VaultDocument = {
+      ...createEmptyVault(),
+      updatedAt: '2026-12-22T09:00:00.000Z',
+      memos: [memo],
+      suppliers: [
+        supplier('sup-b', '  ооо   «березка» ', {
+          assortment: 'Бумага, картриджи',
+          hasContract: true,
+          contractNo: 'Д-15/2026',
+        }),
+        supplier('sup-other', 'ООО «Ромашка»'),
+      ],
+      rules: [
+        rule('rule-b', '  бумага ', 'sup-b'),
+        rule('rule-cart-b', 'картридж', 'sup-other'),
+      ],
+      items: [item('i-b', 'Картридж HP', { supplierId: 'sup-b' })],
+    };
+
+    for (const merged of [
+      mergeVaultDocuments(deviceA, deviceB),
+      mergeVaultDocuments(deviceB, deviceA),
+    ]) {
+      // Дубль схлопнулся в одну запись; каноническая — более полная (sup-b).
+      expect(merged.suppliers.map((s) => s.id)).toEqual(['sup-b', 'sup-other']);
+      const canonical = merged.suppliers.find((s) => s.id === 'sup-b');
+      expect(canonical?.email).toBe('zakaz@berezka.ru');
+      expect(canonical?.contractNo).toBe('Д-15/2026');
+      expect(canonical?.assortment).toBe('Бумага, картриджи');
+
+      // Правила и позиции ссылаются только на канонического поставщика.
+      expect(merged.rules.map((r) => r.id)).toEqual(['rule-a', 'rule-cart-a', 'rule-cart-b']);
+      const paperRule = merged.rules.find((r) => r.id === 'rule-a');
+      expect(paperRule?.primarySupplierId).toBe('sup-b');
+      expect(paperRule?.hint).toBe('офисная');
+      expect(merged.rules.find((r) => r.id === 'rule-cart-a')?.primarySupplierId).toBe('sup-b');
+      // Правило с тем же словом, но другим основным поставщиком, не склеилось.
+      expect(merged.rules.find((r) => r.id === 'rule-cart-b')?.primarySupplierId).toBe('sup-other');
+
+      expect(merged.items).toHaveLength(2);
+      const itemA = merged.items.find((it) => it.id === 'i-a');
+      expect(itemA?.supplierId).toBe('sup-b');
+      expect(itemA?.overrideSupplierId).toBe('sup-b');
+      expect(merged.items.find((it) => it.id === 'i-b')?.supplierId).toBe('sup-b');
+
+      // Повторная нормализация и повторный merge не меняют результат.
+      expect(normalizeVaultDocument(merged)).toEqual(merged);
+      expect(mergeVaultDocuments(merged, merged)).toEqual(merged);
+    }
+  });
+
+  it('нормализация лечит уже существующие дубли поставщиков и правил в облаке', () => {
+    const supplier = (id: string, name: string, extra: Partial<Supplier> = {}): Supplier => ({
+      id,
+      name,
+      workForm: 'Без договора, по счёту',
+      assortment: '',
+      email: '',
+      letterPhrase: 'Просим выставить счёт на оплату:',
+      hasContract: false,
+      contractNo: '',
+      sortOrder: 100,
+      ...extra,
+    });
+    const rule = (id: string, keyword: string, primarySupplierId: string): MatchingRule => ({
+      id,
+      keyword,
+      group: 'Прочее',
+      primarySupplierId,
+      hint: '',
+    });
+    const duplicated: VaultDocument = {
+      ...createEmptyVault(),
+      updatedAt: '2026-12-22T09:00:00.000Z',
+      suppliers: [
+        supplier('s1', 'ООО «Берёзка»'),
+        supplier('s2', 'ООО  «БЕРЕЗКА»', { email: 'zakaz@berezka.ru' }),
+        supplier('s3', ' ООО «Берёзка» ', { contractNo: 'Д-1/2026' }),
+      ],
+      rules: [
+        rule('r1', 'Бумага', 's1'),
+        rule('r2', 'БУМАГА', 's2'),
+        rule('r3', 'Бумага', 's3'),
+      ],
+    };
+
+    const healed = normalizeVaultDocument(duplicated);
+    expect(healed.suppliers).toHaveLength(1);
+    expect(healed.suppliers[0].id).toBe('s2');
+    expect(healed.suppliers[0].contractNo).toBe('Д-1/2026');
+    expect(healed.rules).toHaveLength(1);
+    expect(healed.rules[0].id).toBe('r1');
+    expect(healed.rules[0].primarySupplierId).toBe('s2');
+
+    // Идемпотентность.
+    expect(normalizeVaultDocument(healed)).toEqual(healed);
+    expect(mergeVaultDocuments(healed, healed)).toEqual(healed);
   });
 
   it('удалённая на устройстве A позиция не возвращается после слияния с копией устройства B', () => {
