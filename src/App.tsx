@@ -288,6 +288,7 @@ export function App() {
               onImportCards={vault.importProductCards}
               onNotify={vault.notify}
               onGetAttachment={vault.getEncryptedAttachment}
+              onDeleteAttachment={vault.deleteEncryptedAttachment}
               onNavigate={(t) => selectTab(t as TabId)}
             />
           )}

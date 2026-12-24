@@ -1,0 +1,53 @@
+import type { VaultDocument } from '../domain/schema';
+import { mergeVaultDocuments, normalizeVaultDocument } from './mergeVault';
+
+/** Зависимости «слить с облаком перед пушем» — подменяются в тестах. */
+export interface MergeBeforePushDeps<E = unknown> {
+  /** Читает облачный документ; null — облака ещё нет. */
+  pull: () => Promise<{ envelope: E } | null>;
+  /** Расшифровывает облачный конверт тем же DEK. */
+  decrypt: (envelope: E) => Promise<VaultDocument>;
+  /** Текущий локальный документ. */
+  currentDoc: VaultDocument;
+  /** Сохраняет слитую версию локально (не должна запускать новый пуш). */
+  onMerged: (merged: VaultDocument) => Promise<void>;
+  /** Отправляет в облако уже сохранённую локально (слитую) версию. */
+  push: () => Promise<void>;
+}
+
+export interface MergeBeforePushResult {
+  /** Удалось ли прочитать и слить облачную копию перед отправкой. */
+  merged: boolean;
+  /** Документ, который в итоге ушёл в облако. */
+  doc: VaultDocument;
+}
+
+/**
+ * Слияние с облачной копией перед отправкой.
+ * Если облака нет, расшифровка не удалась или сеть упала — отправляем локальную копию,
+ * как раньше: синхронизация не должна блокировать работу.
+ */
+export async function mergeBeforeCloudPush<E>(
+  deps: MergeBeforePushDeps<E>,
+): Promise<MergeBeforePushResult> {
+  let merged = deps.currentDoc;
+  let didMerge = false;
+  try {
+    const remote = await deps.pull();
+    if (remote) {
+      const remoteDoc = await deps.decrypt(remote.envelope);
+      merged = normalizeVaultDocument(mergeVaultDocuments(deps.currentDoc, remoteDoc));
+      didMerge = true;
+    }
+  } catch {
+    merged = deps.currentDoc;
+    didMerge = false;
+  }
+  if (didMerge) {
+    // Если сохранить слияние локально не удалось — не отправляем устаревшую копию,
+    // чтобы не потерять чужие правки в облаке; ошибка уходит вызывающему.
+    await deps.onMerged(merged);
+  }
+  await deps.push();
+  return { merged: didMerge, doc: merged };
+}

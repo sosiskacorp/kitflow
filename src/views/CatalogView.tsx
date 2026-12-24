@@ -2,6 +2,10 @@ import React, { useState } from 'react';
 import { Plus, Search, Trash2 } from 'lucide-react';
 import { makeId, type VaultDocument } from '../core/domain/schema';
 import { matchSupplierForItem } from '../core/matching/matcher';
+import {
+  countSupplierReferences,
+  removeSupplierWithReferences,
+} from '../core/domain/supplierCleanup';
 import { recordTombstone } from '../core/sync/mergeVault';
 
 interface CatalogViewProps {
@@ -91,17 +95,21 @@ export function CatalogView({ doc, onUpdateDoc, onNotify }: CatalogViewProps) {
   };
 
   const handleDeleteSupplier = async (supplier: { id: string; name: string }) => {
+    const counts = countSupplierReferences(doc, supplier.id);
+    const confirmed = window.confirm(
+      `Удалить поставщика «${supplier.name}»?\n` +
+        `Будут удалены правила подбора: ${counts.rules}.\n` +
+        `Будут очищены ссылки на поставщика в позициях: ${counts.items}.\n` +
+        `Это действие нельзя отменить.`,
+    );
+    if (!confirmed) return;
     await onUpdateDoc(
-      (prev) => ({
-        ...prev,
-        suppliers: prev.suppliers.filter((x) => x.id !== supplier.id),
-        tombstones: recordTombstone(prev.tombstones, 'supplier', supplier.id),
-      }),
+      (prev) => removeSupplierWithReferences(prev, supplier.id).doc,
       {
         action: 'SUPPLIER_DELETED',
         entityType: 'supplier',
         entityId: supplier.id,
-        summary: `Удалён поставщик «${supplier.name}»`,
+        summary: `Удалён поставщик «${supplier.name}»: удалено правил — ${counts.rules}, очищено позиций — ${counts.items}`,
       },
     );
     onNotify('Поставщик удалён');

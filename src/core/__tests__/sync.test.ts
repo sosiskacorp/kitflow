@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createDemoVault, createEmptyVault } from '../domain/factory';
 import { normalizeProductName, parseClippedProduct } from '../domain/productCards';
+import {
+  countSupplierReferences,
+  removeSupplierWithReferences,
+} from '../domain/supplierCleanup';
 import { exportVaultToXlsx } from '../exporters/xlsxExporter';
 import { importWorkbookXlsx } from '../parsers/xlsxImporter';
 import {
@@ -12,6 +16,7 @@ import {
   mergeVaultDocuments,
   normalizeVaultDocument,
 } from '../sync/mergeVault';
+import { mergeBeforeCloudPush } from '../sync/pushMerge';
 import type { LineItem, RequestMemo, VaultDocument } from '../domain/schema';
 
 describe('Cloud Sync & Merge Core', () => {
@@ -502,6 +507,184 @@ describe('Cloud Sync & Merge Core', () => {
     delete legacy.tombstones;
     const merged = mergeVaultDocuments(legacy as VaultDocument, createEmptyVault());
     expect(merged.tombstones).toEqual([]);
+  });
+
+  it('перед пушем сливает с облаком: удаление на A и правка на B сохраняются оба', async () => {
+    const memo: RequestMemo = {
+      id: 'memo-1',
+      number: 'СЗ-900',
+      department: '',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    };
+    const item: LineItem = {
+      id: 'item-1',
+      memoId: memo.id,
+      status: 'to_order',
+      name: 'Бумага А4',
+      qty: 5,
+      unit: 'шт.',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    };
+    // Устройство A удалило заявку целиком и успело запушить — это облачная копия.
+    const cloudDoc: VaultDocument = {
+      ...createEmptyVault(),
+      updatedAt: '2026-12-22T11:00:00.000Z',
+      memos: [],
+      items: [],
+      tombstones: [{ id: memo.id, kind: 'memo', deletedAt: '2026-12-22T11:00:00.000Z' }],
+    };
+    // Устройство B до синхронизации отредактировало позицию (локальная копия).
+    const localDoc: VaultDocument = {
+      ...createEmptyVault(),
+      updatedAt: '2026-12-22T10:00:00.000Z',
+      memos: [memo],
+      items: [{ ...item, note: 'правка B', qty: 7, updatedAt: '2026-12-22T10:00:00.000Z' }],
+    };
+
+    let saved: VaultDocument | null = null;
+    let pushed: VaultDocument | null = null;
+    const result = await mergeBeforeCloudPush({
+      pull: async () => ({ envelope: 'cloud' }),
+      decrypt: async () => cloudDoc,
+      currentDoc: localDoc,
+      onMerged: async (merged) => {
+        saved = merged;
+      },
+      push: async () => {
+        pushed = saved;
+      },
+    });
+
+    expect(result.merged).toBe(true);
+    expect(pushed).not.toBeNull();
+    // Надгробие заявки осталось в облаке, заявка не вернулась.
+    expect(pushed!.memos).toHaveLength(0);
+    expect(pushed!.items).toHaveLength(0);
+    expect(pushed!.tombstones).toEqual(cloudDoc.tombstones);
+    expect(saved).toEqual(pushed);
+  });
+
+  it('если облака нет или расшифровка не удалась — отправляет локальную копию без слияния', async () => {
+    const localDoc: VaultDocument = {
+      ...createDemoVault(),
+      updatedAt: '2026-12-22T10:00:00.000Z',
+    };
+    let onMergedCalls = 0;
+    let pushes = 0;
+
+    const noCloud = await mergeBeforeCloudPush({
+      pull: async () => null,
+      decrypt: async () => {
+        throw new Error('не должен вызываться');
+      },
+      currentDoc: localDoc,
+      onMerged: async () => {
+        onMergedCalls += 1;
+      },
+      push: async () => {
+        pushes += 1;
+      },
+    });
+    expect(noCloud.merged).toBe(false);
+    expect(noCloud.doc).toEqual(localDoc);
+    expect(onMergedCalls).toBe(0);
+    expect(pushes).toBe(1);
+
+    const badDecrypt = await mergeBeforeCloudPush({
+      pull: async () => ({ envelope: 'broken' }),
+      decrypt: async () => {
+        throw new Error('чужой ключ');
+      },
+      currentDoc: localDoc,
+      onMerged: async () => {
+        onMergedCalls += 1;
+      },
+      push: async () => {
+        pushes += 1;
+      },
+    });
+    expect(badDecrypt.merged).toBe(false);
+    expect(onMergedCalls).toBe(0);
+    expect(pushes).toBe(2);
+
+    // Сеть упала на чтении облака — тоже просто отправляем локальную копию.
+    const pullFailed = await mergeBeforeCloudPush({
+      pull: async () => {
+        throw new Error('офлайн');
+      },
+      decrypt: async () => localDoc,
+      currentDoc: localDoc,
+      onMerged: async () => {
+        onMergedCalls += 1;
+      },
+      push: async () => {
+        pushes += 1;
+      },
+    });
+    expect(pullFailed.merged).toBe(false);
+    expect(onMergedCalls).toBe(0);
+    expect(pushes).toBe(3);
+  });
+
+  it('удалённый поставщик: правила и ссылки в позициях не возвращаются после слияния', () => {
+    const base = createDemoVault();
+    const supplierId = 'sup-demo-2';
+    const counts = countSupplierReferences(base, supplierId);
+    expect(counts.rules).toBeGreaterThan(0);
+    expect(counts.items).toBeGreaterThan(0);
+
+    // Демо-данные создаются «сейчас», поэтому удаление ставим на минуту позже.
+    const removedAt = new Date(Date.now() + 60_000).toISOString();
+    const removed = removeSupplierWithReferences(
+      { ...base, updatedAt: removedAt },
+      supplierId,
+      removedAt,
+    );
+    expect(removed.counts).toEqual(counts);
+    expect(removed.doc.suppliers.some((s) => s.id === supplierId)).toBe(false);
+    expect(
+      removed.doc.rules.some(
+        (r) => r.primarySupplierId === supplierId || r.alternativeSupplierId === supplierId,
+      ),
+    ).toBe(false);
+    expect(removed.doc.tombstones).toContainEqual({
+      id: supplierId,
+      kind: 'supplier',
+      deletedAt: removedAt,
+    });
+    expect(removed.doc.tombstones.filter((t) => t.kind === 'rule')).toHaveLength(counts.rules);
+    expect(
+      removed.doc.items.some(
+        (it) => it.supplierId === supplierId || it.overrideSupplierId === supplierId,
+      ),
+    ).toBe(false);
+    // Очищенные позиции получили новый updatedAt, остальные не тронуты.
+    const cleared = removed.doc.items.filter((it) =>
+      base.items.some((b) => b.id === it.id && b.supplierId === supplierId),
+    );
+    expect(cleared).toHaveLength(counts.items);
+    expect(cleared.every((it) => it.updatedAt === removedAt)).toBe(true);
+
+    // Копия другого устройства, где поставщик и правила ещё живы (снимок до удаления).
+    const deviceB: VaultDocument = { ...base, updatedAt: new Date(Date.now() - 60_000).toISOString() };
+    for (const merged of [
+      mergeVaultDocuments(removed.doc, deviceB),
+      mergeVaultDocuments(deviceB, removed.doc),
+    ]) {
+      expect(merged.suppliers.some((s) => s.id === supplierId)).toBe(false);
+      expect(
+        merged.rules.some(
+          (r) => r.primarySupplierId === supplierId || r.alternativeSupplierId === supplierId,
+        ),
+      ).toBe(false);
+      expect(
+        merged.items.some(
+          (it) => it.supplierId === supplierId || it.overrideSupplierId === supplierId,
+        ),
+      ).toBe(false);
+    }
   });
 
   it('round-trips helpdesk ticketNo through XLSX export/import', async () => {
