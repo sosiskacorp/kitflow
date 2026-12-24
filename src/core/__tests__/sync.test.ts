@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { appendAuditEntry, verifyAuditChain } from '../crypto/audit';
 import { createDemoVault, createEmptyVault } from '../domain/factory';
 import { normalizeProductName, parseClippedProduct } from '../domain/productCards';
 import {
@@ -1014,6 +1015,84 @@ describe('Cloud Sync & Merge Core', () => {
         false,
       );
     }
+  });
+
+  it('mergeBeforeCloudPush учитывает локальные правки, сделанные во время сетевого pull', async () => {
+    const base = createEmptyVault();
+    const initialLocal: VaultDocument = {
+      ...base,
+      updatedAt: '2026-12-24T10:00:00.000Z',
+      memos: [
+        {
+          id: 'm1',
+          number: 'СЗ-1',
+          department: 'Цех 1',
+          createdAt: '2026-12-24T10:00:00.000Z',
+          updatedAt: '2026-12-24T10:00:00.000Z',
+        },
+      ],
+    };
+    const editedWhilePulling: VaultDocument = {
+      ...initialLocal,
+      updatedAt: '2026-12-24T10:02:00.000Z',
+      memos: [
+        ...initialLocal.memos,
+        {
+          id: 'm-local-new',
+          number: 'СЗ-2',
+          department: 'Цех 2',
+          createdAt: '2026-12-24T10:02:00.000Z',
+          updatedAt: '2026-12-24T10:02:00.000Z',
+        },
+      ],
+    };
+    const remoteDoc: VaultDocument = {
+      ...initialLocal,
+      updatedAt: '2026-12-24T10:01:00.000Z',
+      memos: [
+        ...initialLocal.memos,
+        {
+          id: 'm-remote-new',
+          number: 'СЗ-3',
+          department: 'Цех 3',
+          createdAt: '2026-12-24T10:01:00.000Z',
+          updatedAt: '2026-12-24T10:01:00.000Z',
+        },
+      ],
+    };
+
+    let current = initialLocal;
+    let saved: VaultDocument | null = null;
+    const result = await mergeBeforeCloudPush({
+      pull: async () => {
+        // Симулируем правку пользователя, пока шёл сетевой запрос pull()
+        current = editedWhilePulling;
+        return { envelope: 'cloud' };
+      },
+      decrypt: async () => remoteDoc,
+      currentDoc: initialLocal,
+      getCurrentDoc: () => current,
+      onMerged: async (merged) => {
+        saved = merged;
+      },
+      push: async () => {},
+    });
+
+    expect(result.merged).toBe(true);
+    const numbers = (saved ?? result.doc).memos.map((m) => m.number).sort();
+    expect(numbers).toEqual(['СЗ-1', 'СЗ-2', 'СЗ-3']);
+  });
+
+  it('сокращение журнала аудита до 200 последних записей сохраняет целостность хэш-цепи', async () => {
+    let log = createEmptyVault().auditLog;
+    for (let i = 0; i < 235; i++) {
+      log = await appendAuditEntry(log, 'TEST_ACTION', 'vault', `id-${i}`, `Запись ${i}`);
+    }
+    const trimmed = log.slice(-200);
+    expect(trimmed).toHaveLength(200);
+    const res = await verifyAuditChain(trimmed);
+    expect(res.valid).toBe(true);
+    expect(res.checkedCount).toBe(200);
   });
 
   it('round-trips helpdesk ticketNo through XLSX export/import', async () => {

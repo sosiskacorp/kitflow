@@ -185,7 +185,9 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
               if (
                 rawLoaded &&
                 (rawLoaded.memos.length !== loaded.memos.length ||
-                  rawLoaded.items.length !== loaded.items.length)
+                  rawLoaded.items.length !== loaded.items.length ||
+                  rawLoaded.suppliers.length !== loaded.suppliers.length ||
+                  rawLoaded.rules.length !== loaded.rules.length)
               ) {
                 void storage.saveDocument(savedSession.dek, loaded).catch(() => {});
               }
@@ -285,6 +287,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
           pull: () => cloudPullEncryptedVault(cfg, user.uid),
           decrypt: (envelope) => decryptJson<VaultDocument>(dek, envelope, AAD_DOC),
           currentDoc: docRef.current ?? currentDoc,
+          getCurrentDoc: () => docRef.current ?? currentDoc,
           onMerged: async (merged) => {
             setDoc(merged);
             docRef.current = merged;

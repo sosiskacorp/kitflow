@@ -24,8 +24,8 @@ function jsonBytes(value: unknown): number {
 
 /**
  * Приблизительный «сырой» размер документа по частям (UTF-8 JSON в байтах).
- * Шифротекст в облаке больше примерно в 4/3 раза (base64), поэтому процент
- * заполнения считается по длине ciphertext, а не по этим числам.
+ * Перед отправкой в облако JSON сжимается (gzip) и шифруется (AES-256-GCM, base64),
+ * поэтому процент заполнения считается по фактической длине ciphertext, а не по этим числам.
  */
 export function measureVaultSize(doc: VaultDocument): VaultSizeBreakdown {
   const { items, memos, auditLog, tombstones, ...rest } = doc;

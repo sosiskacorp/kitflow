@@ -7,8 +7,10 @@ export interface MergeBeforePushDeps<E = unknown> {
   pull: () => Promise<{ envelope: E } | null>;
   /** Расшифровывает облачный конверт тем же DEK. */
   decrypt: (envelope: E) => Promise<VaultDocument>;
-  /** Текущий локальный документ. */
+  /** Текущий локальный документ (снимок на момент старта отправки). */
   currentDoc: VaultDocument;
+  /** Возвращает самый свежий локальный документ (если пользователь правил базу во время pull). */
+  getCurrentDoc?: () => VaultDocument;
   /** Сохраняет слитую версию локально (не должна запускать новый пуш). */
   onMerged: (merged: VaultDocument) => Promise<void>;
   /** Отправляет в облако уже сохранённую локально (слитую) версию. */
@@ -30,17 +32,20 @@ export interface MergeBeforePushResult {
 export async function mergeBeforeCloudPush<E>(
   deps: MergeBeforePushDeps<E>,
 ): Promise<MergeBeforePushResult> {
-  let merged = deps.currentDoc;
+  const readLatestLocal = () => (deps.getCurrentDoc ? deps.getCurrentDoc() : deps.currentDoc);
+  let merged = readLatestLocal();
   let didMerge = false;
   try {
     const remote = await deps.pull();
     if (remote) {
       const remoteDoc = await deps.decrypt(remote.envelope);
-      merged = normalizeVaultDocument(mergeVaultDocuments(deps.currentDoc, remoteDoc));
+      merged = normalizeVaultDocument(mergeVaultDocuments(readLatestLocal(), remoteDoc));
       didMerge = true;
+    } else {
+      merged = readLatestLocal();
     }
   } catch {
-    merged = deps.currentDoc;
+    merged = readLatestLocal();
     didMerge = false;
   }
   if (didMerge) {

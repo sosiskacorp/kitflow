@@ -34,7 +34,7 @@ import {
 } from '../core/domain/schema';
 import { matchSupplierForItem, type MatchResult } from '../core/matching/matcher';
 import { importWorkbookXlsx } from '../core/parsers/xlsxImporter';
-import { recordTombstone, removeTombstones } from '../core/sync/mergeVault';
+import { findMemoByNumber, recordTombstone, removeTombstones } from '../core/sync/mergeVault';
 
 /** Окно, в течение которого можно отменить удаление (как и жизнь тоста с действием). */
 const UNDO_WINDOW_MS = 8000;
@@ -637,9 +637,7 @@ export function RequestsView({
     const qtyNum = Number(newQty.replace(',', '.')) || 1;
     await onUpdateDoc(
       (prev) => {
-        let memo = prev.memos.find(
-          (m) => m.number.trim().toLowerCase() === newMemoNo.trim().toLowerCase(),
-        );
+        let memo = findMemoByNumber(prev.memos, newMemoNo);
         const memos = [...prev.memos];
         if (!memo) {
           memo = {

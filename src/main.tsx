@@ -1,11 +1,12 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import { APP_VERSION } from './utils/version';
 import './styles/app.css';
 
 // Self-heal once if a stale cached HTML references an old dynamic chunk hash
 window.addEventListener('vite:preloadError', (event) => {
-  const key = 'kitflow-preload-reloaded-1.10.1';
+  const key = `kitflow-preload-reloaded-${APP_VERSION}`;
   if (sessionStorage.getItem(key)) return;
   event.preventDefault();
   sessionStorage.setItem(key, '1');

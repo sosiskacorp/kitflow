@@ -4,6 +4,7 @@ import {
   evaluatePassphraseStrength,
   MIN_PASSPHRASE_LENGTH,
 } from '../core/crypto/envelope';
+import { APP_VERSION } from '../utils/version';
 
 interface VaultGateProps {
   mode: 'create' | 'unlock';
@@ -106,7 +107,7 @@ export function VaultGate({
           <div>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
               <span style={{ fontSize: 19, fontWeight: 700, letterSpacing: '-0.02em' }}>KitFlow</span>
-              <span className="muted" style={{ fontSize: 11 }}>v1.10.1</span>
+              <span className="muted" style={{ fontSize: 11 }}>v{APP_VERSION}</span>
             </div>
             <div className="muted" style={{ fontSize: 12 }}>
               Локальное рабочее пространство для заявок

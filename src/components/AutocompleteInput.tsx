@@ -84,14 +84,14 @@ export function AutocompleteInput({
 
   useEffect(() => {
     if (!open) return;
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (inputRef.current?.contains(target)) return;
       if (menuRef.current?.contains(target)) return;
       setOpen(false);
     };
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
   }, [open]);
 
   useEffect(() => {
@@ -143,15 +143,23 @@ export function AutocompleteInput({
 
   const menuStyle: React.CSSProperties = menuOpen
     ? (() => {
+        const margin = 8;
         const estimatedHeight = Math.min(visible.length * 31 + 10, 280);
         const openUp = rect.top + estimatedHeight > window.innerHeight && rect.top > estimatedHeight;
+        const viewportMaxW = Math.max(160, window.innerWidth - margin * 2);
+        const effectiveMaxW = Math.min(maxMenuWidth, viewportMaxW);
+        const effectiveMinW = Math.min(rect.width, effectiveMaxW);
+        const clampedLeft = Math.max(
+          margin,
+          Math.min(rect.left, window.innerWidth - margin - effectiveMinW),
+        );
         return {
           position: 'fixed',
-          left: rect.left,
+          left: clampedLeft,
           top: openUp ? undefined : rect.top,
           bottom: openUp ? window.innerHeight - (rect.bottom - 3) : undefined,
-          minWidth: rect.width,
-          maxWidth: maxMenuWidth,
+          minWidth: effectiveMinW,
+          maxWidth: Math.min(effectiveMaxW, window.innerWidth - margin - clampedLeft),
           width: 'max-content',
         };
       })()
@@ -192,7 +200,7 @@ export function AutocompleteInput({
               key={`${s.value}-${i}`}
               className={i === active ? 'active' : ''}
               onMouseEnter={() => setActive(i)}
-              onMouseDown={(e) => {
+              onPointerDown={(e) => {
                 e.preventDefault();
                 choose(s);
               }}

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Cloud,
@@ -117,7 +117,48 @@ export function SettingsView({
     setAuditResult(res);
   };
 
-  const vaultSize = measureVaultSize(doc);
+  const vaultSize = useMemo(() => measureVaultSize(doc), [doc]);
+  const tombstoneCount = doc.tombstones?.length ?? 0;
+  const canTrimAudit = doc.auditLog.length > 200;
+  const canClearTombstones = tombstoneCount > 0;
+  const handleTrimAudit = async () => {
+    const removed = doc.auditLog.length - 200;
+    if (removed <= 0) return;
+    await onUpdateDoc(
+      (prev) => ({
+        ...prev,
+        auditLog: prev.auditLog.slice(-200),
+      }),
+      {
+        action: 'AUDIT_TRIMMED',
+        entityType: 'vault',
+        entityId: 'auditLog',
+        summary: `Журнал аудита сокращён до 200 последних записей (удалено ${removed})`,
+      },
+    );
+    onNotify(`Журнал аудита сокращён (удалено записей: ${removed})`);
+  };
+  const handleClearTombstones = async () => {
+    if (tombstoneCount === 0) return;
+    const ok = window.confirm(
+      `Очистить надгробия удалённых записей (${tombstoneCount} шт.)?\n` +
+        'Делайте это только если все ваши устройства уже синхронизированы — иначе давно удалённые позиции с офлайн-устройства могут вернуться.',
+    );
+    if (!ok) return;
+    await onUpdateDoc(
+      (prev) => ({
+        ...prev,
+        tombstones: [],
+      }),
+      {
+        action: 'TOMBSTONES_CLEARED',
+        entityType: 'vault',
+        entityId: 'tombstones',
+        summary: `Очищено надгробий удалённых записей: ${tombstoneCount}`,
+      },
+    );
+    onNotify(`Очищено надгробий: ${tombstoneCount}`);
+  };
   const cloudLimitKb = Math.round(CLOUD_VAULT_LIMIT_BYTES / 1024);
   const cloudUsedKb = cloudVaultBytes === null ? 0 : Math.round(cloudVaultBytes / 1024);
   const cloudUsedPct =
@@ -226,9 +267,32 @@ export function SettingsView({
             ))}
           </div>
         )}
+        {(canTrimAudit || canClearTombstones) && (
+          <div className="toolbar">
+            {canTrimAudit && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void handleTrimAudit()}
+              >
+                Сократить аудит до 200 записей ({doc.auditLog.length})
+              </button>
+            )}
+            {canClearTombstones && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void handleClearTombstones()}
+              >
+                Очистить надгробия удалённых ({tombstoneCount})
+              </button>
+            )}
+          </div>
+        )}
         <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-          В облако уходит зашифрованная копия (AES-256-GCM), она примерно на треть больше исходных
-          данных. Лимит — {cloudLimitKb} КБ на один документ.
+          Перед загрузкой в облако данные сжимаются (gzip) и шифруются (AES-256-GCM, base64),
+          поэтому итоговый объём обычно меньше исходного JSON. Лимит — {cloudLimitKb} КБ на один
+          документ.
         </p>
       </div>
 

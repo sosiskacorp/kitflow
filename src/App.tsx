@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -107,6 +107,34 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [vault, mobileMenuOpen]);
 
+  // Предупреждение о заполнении облачной копии — видно на любой вкладке, если облако настроено
+  const cloudBytes = vault.cloudVaultBytes;
+  const cloudLimitKb = Math.round(CLOUD_VAULT_LIMIT_BYTES / 1024);
+  const cloudLevel = cloudBytes === null ? 'ok' : vaultLimitLevel(cloudBytes);
+  const showCloudBanner =
+    vault.state === 'ready' &&
+    Boolean(vault.doc && vault.cloudConfig && vault.cloudUser) &&
+    cloudBytes !== null &&
+    cloudLevel !== 'ok';
+  const cloudPct =
+    cloudBytes === null
+      ? 0
+      : Math.min(100, Math.floor((cloudBytes / CLOUD_VAULT_LIMIT_BYTES) * 100));
+  const cloudUsedKb = cloudBytes === null ? 0 : Math.round(cloudBytes / 1024);
+  const biggestPart = useMemo(() => {
+    if (!showCloudBanner || !vault.doc) return null;
+    const sizeParts = measureVaultSize(vault.doc);
+    return (
+      [
+        ['журнал аудита', sizeParts.auditLog],
+        ['позиции', sizeParts.items],
+        ['заявки', sizeParts.memos],
+        ['надгробия удалённых', sizeParts.tombstones],
+        ['прочее', sizeParts.rest],
+      ] as [string, number][]
+    ).sort((a, b) => b[1] - a[1])[0];
+  }, [showCloudBanner, vault.doc]);
+
   if (vault.state === 'loading') {
     return (
       <div className="gate-backdrop">
@@ -137,28 +165,6 @@ export function App() {
   const activeCount = doc.items.filter((it) => isActiveForOrder(it.status)).length;
   const partialCount = doc.items.filter((it) => it.status === 'partial_received').length;
   const currentMeta = NAV_ITEMS.find((n) => n.id === tab)!;
-
-  // Предупреждение о заполнении облачной копии — видно на любой вкладке, если облако настроено
-  const cloudBytes = vault.cloudVaultBytes;
-  const cloudLimitKb = Math.round(CLOUD_VAULT_LIMIT_BYTES / 1024);
-  const cloudLevel = cloudBytes === null ? 'ok' : vaultLimitLevel(cloudBytes);
-  const showCloudBanner =
-    Boolean(vault.cloudConfig && vault.cloudUser) && cloudBytes !== null && cloudLevel !== 'ok';
-  const cloudPct =
-    cloudBytes === null
-      ? 0
-      : Math.min(100, Math.floor((cloudBytes / CLOUD_VAULT_LIMIT_BYTES) * 100));
-  const cloudUsedKb = cloudBytes === null ? 0 : Math.round(cloudBytes / 1024);
-  const sizeParts = measureVaultSize(doc);
-  const biggestPart = (
-    [
-      ['журнал аудита', sizeParts.auditLog],
-      ['позиции', sizeParts.items],
-      ['заявки', sizeParts.memos],
-      ['надгробия удалённых', sizeParts.tombstones],
-      ['прочее', sizeParts.rest],
-    ] as [string, number][]
-  ).sort((a, b) => b[1] - a[1])[0];
 
   return (
     <div className={`app-shell ${vault.privacyMode ? 'privacy-active' : ''}`}>
@@ -301,7 +307,7 @@ export function App() {
         </header>
 
         <main className="content">
-          {showCloudBanner && (
+          {showCloudBanner && biggestPart && (
             <div
               className={`alert ${cloudLevel === 'critical' ? 'alert-danger' : 'alert-warn'}`}
               role="status"
@@ -424,7 +430,7 @@ export function App() {
                 <img src="./favicon.svg" alt="" width={24} height={24} />
                 <strong style={{ fontSize: 15 }}>KitFlow</strong>
                 <span className="muted" style={{ fontSize: 11 }}>
-                  v1.10.1
+                  v{APP_VERSION}
                 </span>
               </div>
               <button
