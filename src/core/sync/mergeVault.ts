@@ -274,12 +274,18 @@ export function mergeVaultDocuments(
   const deletedKeys = new Set(tombstones.map((t) => tombstoneKey(t.kind, t.id)));
   const alive = <T extends { id: string }>(list: T[], kind: TombstoneKind): T[] =>
     list.filter((entity) => !deletedKeys.has(tombstoneKey(kind, entity.id)));
+  // Удалённая заявка уносит с собой и все свои позиции, даже добавленные на другом устройстве.
+  const deletedMemoIds = new Set(
+    tombstones.filter((t) => t.kind === 'memo').map((t) => t.id),
+  );
 
   return normalizeVaultDocument({
     schemaVersion: 1,
     updatedAt: newer.updatedAt,
     memos: alive(mergeVersionedById(local.memos, remote.memos), 'memo'),
-    items: alive(mergeVersionedById(local.items, remote.items), 'item'),
+    items: alive(mergeVersionedById(local.items, remote.items), 'item').filter(
+      (item) => !deletedMemoIds.has(item.memoId),
+    ),
     suppliers: alive(mergeSimpleById(local.suppliers, remote.suppliers, remoteIsNewer), 'supplier'),
     rules: alive(mergeSimpleById(local.rules, remote.rules, remoteIsNewer), 'rule'),
     tombstones,
