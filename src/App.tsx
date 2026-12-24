@@ -29,6 +29,7 @@ import { LimitSpecView } from './views/LimitSpecView';
 import { OrdersLettersView } from './views/OrdersLettersView';
 import { RequestsView } from './views/RequestsView';
 import { SettingsView } from './views/SettingsView';
+import { APP_VERSION } from './utils/version';
 
 type TabId =
   | 'dashboard'
@@ -196,7 +197,7 @@ export function App() {
             <span className="nav-label-full">Выйти</span>
           </button>
           <div className="muted sidebar-version" style={{ fontSize: 10.5, padding: '2px 12px 0' }}>
-            KitFlow v1.10.1
+            KitFlow v{APP_VERSION}
           </div>
         </div>
       </aside>
