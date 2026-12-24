@@ -49,6 +49,7 @@ interface RequestsViewProps {
   onImportCards?: (incoming: Partial<ProductCard>[]) => Promise<number>;
   onNotify: (msg: string) => void;
   onGetAttachment: (id: string) => Promise<Uint8Array | null>;
+  onDeleteAttachment?: (id: string) => Promise<void>;
   onNavigate?: (tab: string) => void;
 }
 
@@ -94,6 +95,7 @@ export function RequestsView({
   onImportCards,
   onNotify,
   onGetAttachment,
+  onDeleteAttachment,
   onNavigate,
 }: RequestsViewProps) {
   const [search, setSearch] = useState('');
@@ -529,6 +531,14 @@ export function RequestsView({
       for (const it of memoItems) next.delete(it.id);
       return next;
     });
+    // Скан заявки больше не нужен: удаляем зашифрованное вложение (ошибка не фатальна).
+    if (memo.attachment && onDeleteAttachment) {
+      try {
+        await onDeleteAttachment(memo.attachment.id);
+      } catch {
+        // Заявка уже удалена; вложение могло остаться — не считаем это ошибкой
+      }
+    }
     onNotify('Заявка удалена');
   };
 

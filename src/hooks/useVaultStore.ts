@@ -32,6 +32,7 @@ import {
   type FirebaseCloudConfig,
 } from '../core/sync/firebaseSync';
 import { mergeVaultDocuments, normalizeVaultDocument } from '../core/sync/mergeVault';
+import { mergeBeforeCloudPush } from '../core/sync/pushMerge';
 import { encryptedIndexedDbStore, type VaultStorage } from '../storage/vaultStorage';
 
 export type VaultState = 'loading' | 'create' | 'unlock' | 'ready';
@@ -225,14 +226,36 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
   const pushCurrentEnvelope = useCallback(
     async (cfg: FirebaseCloudConfig, user: CloudUser) => {
       const hdr = headerRef.current;
-      const rawEnv = await storage.getRawEnvelope();
-      if (!hdr || !rawEnv) return;
-      await cloudPushEncryptedVault(cfg, user.uid, {
-        v: 1,
-        updatedAt: new Date().toISOString(),
-        header: hdr,
-        envelope: rawEnv,
-      });
+      const dek = dekRef.current;
+      const currentDoc = docRef.current;
+      const sendLocalEnvelope = async () => {
+        const rawEnv = await storage.getRawEnvelope();
+        if (!hdr || !rawEnv) return;
+        await cloudPushEncryptedVault(cfg, user.uid, {
+          v: 1,
+          updatedAt: new Date().toISOString(),
+          header: hdr,
+          envelope: rawEnv,
+        });
+      };
+      if (!hdr) return;
+      if (!dek || !currentDoc) {
+        // Нет ключа/документа в памяти — отправляем как раньше, без слияния.
+        await sendLocalEnvelope();
+      } else {
+        // Перед каждой отправкой подтягиваем облако и сливаем, чтобы не затереть чужие правки и надгробия.
+        await mergeBeforeCloudPush({
+          pull: () => cloudPullEncryptedVault(cfg, user.uid),
+          decrypt: (envelope) => decryptJson<VaultDocument>(dek, envelope, AAD_DOC),
+          currentDoc: docRef.current ?? currentDoc,
+          onMerged: async (merged) => {
+            setDoc(merged);
+            docRef.current = merged;
+            await storage.saveDocument(dek, merged);
+          },
+          push: sendLocalEnvelope,
+        });
+      }
       const ts = new Date().toISOString();
       setLastSyncedAt(ts);
       setSyncError(null);
@@ -556,6 +579,13 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     async (id: string): Promise<Uint8Array | null> => {
       if (!dekRef.current) throw new Error('Сессия заблокирована');
       return storage.getAttachment(dekRef.current, id);
+    },
+    [storage],
+  );
+
+  const deleteEncryptedAttachment = useCallback(
+    async (id: string): Promise<void> => {
+      await storage.deleteAttachment(id);
     },
     [storage],
   );
@@ -887,6 +917,7 @@ export function useVaultStore(storage: VaultStorage = encryptedIndexedDbStore) {
     destroyVaultCompletely,
     putEncryptedAttachment,
     getEncryptedAttachment,
+    deleteEncryptedAttachment,
     saveProductCard,
     importProductCards,
     deleteProductCard,
