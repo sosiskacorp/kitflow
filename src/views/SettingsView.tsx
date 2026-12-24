@@ -15,7 +15,8 @@ import { verifyAuditChain, type AuditVerificationResult } from '../core/crypto/a
 import { encryptVaultFile } from '../core/crypto/envelope';
 import { todayIsoDate, type ProductCard, type VaultDocument } from '../core/domain/schema';
 import { exportVaultToXlsx } from '../core/exporters/xlsxExporter';
-import type { CloudUser } from '../core/sync/firebaseSync';
+import { CLOUD_VAULT_LIMIT_BYTES, type CloudUser } from '../core/sync/firebaseSync';
+import { measureVaultSize, vaultLimitLevel } from '../core/sync/vaultSize';
 import type { SyncStatus } from '../hooks/useVaultStore';
 import { downloadBytes, downloadText } from '../utils/download';
 import { APP_VERSION } from '../utils/version';
@@ -27,6 +28,7 @@ interface SettingsViewProps {
   lockOnHidden: boolean;
   onSetLockOnHidden: (val: boolean) => void;
   cloudUser: CloudUser | null;
+  cloudVaultBytes: number | null;
   syncStatus: SyncStatus;
   lastSyncedAt: string | null;
   syncError: string | null;
@@ -50,6 +52,7 @@ export function SettingsView({
   lockOnHidden,
   onSetLockOnHidden,
   cloudUser,
+  cloudVaultBytes,
   syncStatus,
   lastSyncedAt,
   syncError,
@@ -114,6 +117,25 @@ export function SettingsView({
     setAuditResult(res);
   };
 
+  const vaultSize = measureVaultSize(doc);
+  const cloudLimitKb = Math.round(CLOUD_VAULT_LIMIT_BYTES / 1024);
+  const cloudUsedKb = cloudVaultBytes === null ? 0 : Math.round(cloudVaultBytes / 1024);
+  const cloudUsedPct =
+    cloudVaultBytes === null
+      ? 0
+      : Math.min(100, Math.floor((cloudVaultBytes / CLOUD_VAULT_LIMIT_BYTES) * 100));
+  const cloudLevel = cloudVaultBytes === null ? 'ok' : vaultLimitLevel(cloudVaultBytes);
+  const formatKb = (bytes: number) => (bytes < 1024 ? '<1 КБ' : `${Math.round(bytes / 1024)} КБ`);
+  const cloudBreakdown: { key: string; label: string; bytes: number }[] = [
+    { key: 'items', label: 'Позиции', bytes: vaultSize.items },
+    { key: 'memos', label: 'Заявки', bytes: vaultSize.memos },
+    { key: 'auditLog', label: 'Журнал аудита', bytes: vaultSize.auditLog },
+    { key: 'tombstones', label: 'Надгробия удалённых', bytes: vaultSize.tombstones },
+    { key: 'rest', label: 'Прочее (поставщики, правила, подписи)', bytes: vaultSize.rest },
+  ]
+    .filter((part) => part.bytes > 0)
+    .sort((a, b) => b.bytes - a.bytes);
+
   return (
     <>
       {cloudUser && (
@@ -147,6 +169,68 @@ export function SettingsView({
           </p>
         </div>
       )}
+
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div className="card-title">
+          <span className="row-inline">
+            <Cloud size={16} /> Облачная копия
+          </span>
+          {!cloudUser && <span className="badge badge-neutral">локальная копия</span>}
+        </div>
+        <div className="row-inline" style={{ justifyContent: 'space-between', fontSize: 12.5 }}>
+          <span>
+            {cloudVaultBytes === null
+              ? 'Размер облачной копии ещё не измерен'
+              : `Занято ${cloudUsedKb} КБ из ${cloudLimitKb} КБ (${cloudUsedPct}%)`}
+          </span>
+          {cloudUser && <span className="muted">лимит документа Firestore</span>}
+        </div>
+        <div
+          className={`progress ${
+            cloudLevel === 'critical' ? 'danger' : cloudLevel === 'warning' ? 'warn' : 'success'
+          }`}
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={cloudUsedPct}
+          aria-label="Заполнение облачной копии"
+        >
+          <span style={{ width: `${cloudUsedPct}%` }} />
+        </div>
+        {cloudLevel !== 'ok' && (
+          <div
+            className={`alert ${cloudLevel === 'critical' ? 'alert-danger' : 'alert-warn'}`}
+            style={{ fontSize: 12.5 }}
+          >
+            <ShieldAlert size={15} style={{ flexShrink: 0 }} />
+            <span>
+              Чтобы освободить место: сократите старые записи журнала аудита, очистите надгробия
+              удалённых позиций и удалите ненужные старые заявки.
+            </span>
+          </div>
+        )}
+        {cloudBreakdown.length > 0 && (
+          <div>
+            <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>
+              Что занимает место (JSON до шифрования):
+            </div>
+            {cloudBreakdown.map((part) => (
+              <div
+                key={part.key}
+                className="row-inline"
+                style={{ justifyContent: 'space-between', fontSize: 12.5 }}
+              >
+                <span>{part.label}</span>
+                <span className="num muted">{formatKb(part.bytes)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+          В облако уходит зашифрованная копия (AES-256-GCM), она примерно на треть больше исходных
+          данных. Лимит — {cloudLimitKb} КБ на один документ.
+        </p>
+      </div>
 
       <div className="grid-2">
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

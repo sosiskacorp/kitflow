@@ -218,12 +218,15 @@ export async function cloudPullEncryptedVault(
   return data as RemoteEncryptedVault;
 }
 
+/** Лимит размера шифротекста базы в одном документе Firestore (в символах base64). */
+export const CLOUD_VAULT_LIMIT_BYTES = 880_000;
+
 export async function cloudPushEncryptedVault(
   config: FirebaseCloudConfig,
   uid: string,
   payload: RemoteEncryptedVault,
 ): Promise<void> {
-  if (payload.envelope.ciphertext.length > 880_000) {
+  if (payload.envelope.ciphertext.length > CLOUD_VAULT_LIMIT_BYTES) {
     throw new Error(
       `Зашифрованная база превышает лимит облачного документа (${Math.round(payload.envelope.ciphertext.length / 1024)} КБ).`,
     );
