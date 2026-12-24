@@ -7,7 +7,8 @@ import {
   normalizeLoginToEmail,
   parseFirebaseConfigInput,
 } from '../sync/firebaseSync';
-import { mergeVaultDocuments } from '../sync/mergeVault';
+import { mergeVaultDocuments, normalizeVaultDocument } from '../sync/mergeVault';
+import type { LineItem, RequestMemo, VaultDocument } from '../domain/schema';
 
 describe('Cloud Sync & Merge Core', () => {
   it('merges memos, items, suppliers, rules, and deduplicates audit logs', () => {
@@ -154,6 +155,121 @@ describe('Cloud Sync & Merge Core', () => {
     expect(clipped?.sourceUrl).toBe('https://example.com/product/99');
     expect(clipped?.imageDataUrl).toBe('https://example.com/img.webp');
     expect(parseClippedProduct('https://example.com/item')?.sourceUrl).toBe('https://example.com/item');
+  });
+
+  it('склеивает три копии одной заявки с разных устройств в одну', () => {
+    const makeDeviceDoc = (
+      device: string,
+      number: string,
+      updatedAt: string,
+      memoExtra: Partial<RequestMemo>,
+      extraItemName?: string,
+    ): VaultDocument => {
+      const memoId = `memo-${device}`;
+      const memo: RequestMemo = {
+        id: memoId,
+        number,
+        department: '',
+        createdAt: '2026-12-20T09:00:00.000Z',
+        updatedAt,
+        ...memoExtra,
+      };
+      const items: LineItem[] = [
+        {
+          id: `item-${device}-1`,
+          memoId,
+          status: 'to_order',
+          name: 'Бумага А4',
+          qty: 5,
+          unit: 'шт.',
+          createdAt: '2026-12-20T09:00:00.000Z',
+          updatedAt,
+        },
+      ];
+      if (extraItemName) {
+        items.push({
+          id: `item-${device}-2`,
+          memoId,
+          status: 'to_order',
+          name: extraItemName,
+          qty: 1,
+          unit: 'шт.',
+          createdAt: '2026-12-20T09:00:00.000Z',
+          updatedAt,
+        });
+      }
+      return { ...createEmptyVault(), updatedAt, memos: [memo], items };
+    };
+
+    const deviceA = makeDeviceDoc('A', 'СЗ-101', '2026-12-20T09:00:00.000Z', {});
+    const deviceB = makeDeviceDoc('B', ' сз-101 ', '2026-12-21T09:00:00.000Z', {
+      department: 'Снабжение',
+      author: 'Иванов',
+    });
+    const deviceC = makeDeviceDoc(
+      'C',
+      'с з-101',
+      '2026-12-22T09:00:00.000Z',
+      { note: 'срочно' },
+      'Ручка синяя',
+    );
+
+    const merged = mergeVaultDocuments(mergeVaultDocuments(deviceA, deviceB), deviceC);
+    expect(merged.memos).toHaveLength(1);
+    // Каноническая — самая полная копия (B), недостающее добирается из C.
+    expect(merged.memos[0].id).toBe('memo-B');
+    expect(merged.memos[0].author).toBe('Иванов');
+    expect(merged.memos[0].department).toBe('Снабжение');
+    expect(merged.memos[0].note).toBe('срочно');
+    expect(merged.memos[0].updatedAt).toBe('2026-12-22T09:00:00.000Z');
+    // Одинаковые позиции схлопнулись, все ссылаются на каноническую заявку.
+    expect(merged.items).toHaveLength(2);
+    expect(merged.items.every((it) => it.memoId === 'memo-B')).toBe(true);
+    expect(merged.items.filter((it) => it.name === 'Бумага А4')).toHaveLength(1);
+    expect(merged.items.some((it) => it.name === 'Ручка синяя')).toBe(true);
+  });
+
+  it('нормализация идемпотентна и лечит уже существующие дубли в облаке', () => {
+    const memoCopy = (id: string, number: string, extra: Partial<RequestMemo> = {}): RequestMemo => ({
+      id,
+      number,
+      department: '',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+      ...extra,
+    });
+    const itemCopy = (id: string, memoId: string): LineItem => ({
+      id,
+      memoId,
+      status: 'to_order',
+      name: 'Бумага А4',
+      qty: 5,
+      unit: 'шт.',
+      createdAt: '2026-12-20T09:00:00.000Z',
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    });
+    const duplicated: VaultDocument = {
+      ...createEmptyVault(),
+      updatedAt: '2026-12-22T09:00:00.000Z',
+      memos: [
+        memoCopy('m1', 'СЗ-101'),
+        memoCopy('m2', 'сз-101', { author: 'Иванов' }),
+        memoCopy('m3', ' СЗ-101 '),
+      ],
+      items: [itemCopy('i1', 'm1'), itemCopy('i2', 'm2'), itemCopy('i3', 'm3')],
+    };
+
+    // Лечение облачного документа без локальной копии.
+    const healed = normalizeVaultDocument(duplicated);
+    expect(healed.memos).toHaveLength(1);
+    expect(healed.memos[0].id).toBe('m2');
+    expect(healed.memos[0].author).toBe('Иванов');
+    expect(healed.items).toHaveLength(1);
+    expect(healed.items[0].memoId).toBe('m2');
+
+    // Повторная нормализация и повторный merge не меняют результат.
+    expect(normalizeVaultDocument(healed)).toEqual(healed);
+    expect(mergeVaultDocuments(healed, healed)).toEqual(healed);
   });
 
   it('round-trips helpdesk ticketNo through XLSX export/import', async () => {

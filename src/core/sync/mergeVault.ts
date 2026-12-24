@@ -1,9 +1,144 @@
-import type { AuditEntry, VaultDocument } from '../domain/schema';
+import type { AuditEntry, LineItem, RequestMemo, VaultDocument } from '../domain/schema';
 
 function toTimeMs(iso?: string): number {
   if (!iso) return 0;
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? ms : 0;
+}
+
+/** Нормализованный номер заявки: обрезка, нижний регистр, без пробелов. */
+export function normalizeMemoNumber(value?: string): string {
+  return (value ?? '').trim().toLowerCase().replace(/\s+/g, '');
+}
+
+function hasValue(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  return true;
+}
+
+const META_FIELDS = new Set(['id', 'createdAt', 'updatedAt']);
+
+/** Число заполненных полей записи (без id/дат) — «полнота» для выбора канонической копии. */
+function completenessOf(record: object): number {
+  let score = 0;
+  for (const [key, value] of Object.entries(record)) {
+    if (META_FIELDS.has(key)) continue;
+    if (hasValue(value)) score += 1;
+  }
+  return score;
+}
+
+/** Заполняет пустые поля target значениями из source (кроме id). */
+function fillMissingFields<T extends object>(target: T, source: T): T {
+  const result = { ...target } as Record<string, unknown>;
+  for (const [key, value] of Object.entries(source)) {
+    if (key === 'id') continue;
+    if (!hasValue(result[key]) && hasValue(value)) {
+      result[key] = value;
+    }
+  }
+  return result as T;
+}
+
+/** Каноническая запись группы: самая полная, при равенстве — самая ранняя, затем по id. */
+function pickCanonical<T extends { id: string; createdAt: string }>(group: T[]): T {
+  return [...group].sort((a, b) => {
+    const byCompleteness = completenessOf(b) - completenessOf(a);
+    if (byCompleteness !== 0) return byCompleteness;
+    const byCreated = toTimeMs(a.createdAt) - toTimeMs(b.createdAt);
+    if (byCreated !== 0) return byCreated;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  })[0];
+}
+
+/** Ключ «одинаковой» позиции внутри заявки. */
+export function itemIdentityKey(
+  item: Pick<LineItem, 'name' | 'size' | 'qty' | 'unit' | 'article'>,
+): string {
+  return [
+    normalizeMemoNumber(item.name),
+    normalizeMemoNumber(item.size),
+    String(item.qty),
+    normalizeMemoNumber(item.unit),
+    normalizeMemoNumber(item.article),
+  ].join('|');
+}
+
+/**
+ * Склейка дублей: заявки с одинаковым нормализованным номером схлопываются в одну
+ * каноническую (id канонической сохраняется, позиции перенаправляются на неё,
+ * недостающие поля добираются из дублей), одинаковые позиции внутри заявки — тоже.
+ * Функция идемпотентна: повторный вызов не меняет результат.
+ */
+export function normalizeVaultDocument(doc: VaultDocument): VaultDocument {
+  const memoGroups = new Map<string, RequestMemo[]>();
+  const groupOrder: string[] = [];
+  for (const memo of doc.memos) {
+    const normalized = normalizeMemoNumber(memo.number);
+    const key = normalized ? `no:${normalized}` : `id:${memo.id}`;
+    const group = memoGroups.get(key);
+    if (group) {
+      group.push(memo);
+    } else {
+      memoGroups.set(key, [memo]);
+      groupOrder.push(key);
+    }
+  }
+
+  const memoIdRemap = new Map<string, string>();
+  const memos: RequestMemo[] = [];
+  for (const key of groupOrder) {
+    const group = memoGroups.get(key) ?? [];
+    if (group.length === 0) continue;
+    const canonical = pickCanonical(group);
+    let merged: RequestMemo = canonical;
+    for (const other of group) {
+      if (other.id === canonical.id) continue;
+      merged = fillMissingFields(merged, other);
+      memoIdRemap.set(other.id, canonical.id);
+    }
+    for (const member of group) {
+      if (toTimeMs(member.updatedAt) > toTimeMs(merged.updatedAt)) {
+        merged = { ...merged, updatedAt: member.updatedAt };
+      }
+      if (toTimeMs(member.createdAt) < toTimeMs(merged.createdAt)) {
+        merged = { ...merged, createdAt: member.createdAt };
+      }
+    }
+    memos.push(merged);
+  }
+
+  const items: LineItem[] = [];
+  const itemIndex = new Map<string, number>();
+  for (const item of doc.items) {
+    const memoId = memoIdRemap.get(item.memoId) ?? item.memoId;
+    const key = `${memoId}::${itemIdentityKey(item)}`;
+    const existingIndex = itemIndex.get(key);
+    if (existingIndex === undefined) {
+      itemIndex.set(key, items.length);
+      items.push({ ...item, memoId });
+      continue;
+    }
+    let merged = fillMissingFields(items[existingIndex], item);
+    if (toTimeMs(item.updatedAt) > toTimeMs(merged.updatedAt)) {
+      merged = { ...merged, updatedAt: item.updatedAt };
+    }
+    if (toTimeMs(item.createdAt) < toTimeMs(merged.createdAt)) {
+      merged = { ...merged, createdAt: item.createdAt };
+    }
+    items[existingIndex] = merged;
+  }
+
+  return { ...doc, memos, items };
+}
+
+/** Ищет существующую заявку с тем же нормализованным номером. */
+export function findMemoByNumber(memos: RequestMemo[], number: string): RequestMemo | undefined {
+  const target = normalizeMemoNumber(number);
+  if (!target) return undefined;
+  return memos.find((memo) => normalizeMemoNumber(memo.number) === target);
 }
 
 function mergeVersionedById<T extends { id: string; updatedAt: string }>(
@@ -54,7 +189,8 @@ function mergeAuditLogs(localLog: AuditEntry[], remoteLog: AuditEntry[]): AuditE
 
 /**
  * Deterministic merge of two decrypted VaultDocument snapshots.
- * Keeps the union of entities, preferring the latest `updatedAt` per memo/item.
+ * Keeps the union of entities, preferring the latest `updatedAt` per memo/item,
+ * then collapses duplicate memos (same memo number) and identical items.
  */
 export function mergeVaultDocuments(
   local: VaultDocument,
@@ -65,7 +201,7 @@ export function mergeVaultDocuments(
   const remoteIsNewer = remoteMs > localMs;
   const newer = remoteIsNewer ? remote : local;
 
-  return {
+  return normalizeVaultDocument({
     schemaVersion: 1,
     updatedAt: newer.updatedAt,
     memos: mergeVersionedById(local.memos, remote.memos),
@@ -76,5 +212,5 @@ export function mergeVaultDocuments(
     limits: newer.limits,
     security: newer.security,
     auditLog: mergeAuditLogs(local.auditLog, remote.auditLog),
-  };
+  });
 }
