@@ -173,7 +173,9 @@ export function itemIdentityKey(
 /**
  * Склейка дублей: заявки с одинаковым нормализованным номером схлопываются в одну
  * каноническую (id канонической сохраняется, позиции перенаправляются на неё,
- * недостающие поля добираются из дублей), одинаковые позиции внутри заявки — тоже.
+ * недостающие поля добираются из дублей). Одинаковые позиции склеиваются только
+ * между копиями заявки (разные исходные memoId), поэтому несколько одинаковых строк
+ * внутри одной исходной заявки сохраняются.
  * Поставщики склеиваются по нормализованному названию (ссылки из правил и позиций
  * перенаправляются на канонический id), правила — по нормализованному ключевому слову
  * и тому же основному поставщику.
@@ -250,8 +252,17 @@ export function normalizeVaultDocument(doc: VaultDocument): VaultDocument {
     memos.push(merged);
   }
 
-  const items: LineItem[] = [];
-  const itemIndex = new Map<string, number>();
+  // Позиции: одинаковые строки из разных исходных копий одной заявки склеиваются
+  // попарно (по порядку), сохраняя максимальное число таких строк в одной копии.
+  // Дубликаты внутри одной исходной заявки (один и тот же memoId) — это разные
+  // позиции, их не удаляем.
+  interface ItemSourceGroup {
+    firstPosition: number;
+    items: LineItem[];
+  }
+  const itemBuckets = new Map<string, Map<string, ItemSourceGroup>>();
+  const itemBucketOrder: string[] = [];
+  let itemPosition = 0;
   for (const item of doc.items) {
     const memoId = memoIdRemap.get(item.memoId) ?? item.memoId;
     const remappedItem: LineItem = { ...item, memoId };
@@ -262,21 +273,61 @@ export function normalizeVaultDocument(doc: VaultDocument): VaultDocument {
       remappedItem.overrideSupplierId = remapSupplierId(item.overrideSupplierId);
     }
     const key = `${memoId}::${itemIdentityKey(remappedItem)}`;
-    const existingIndex = itemIndex.get(key);
-    if (existingIndex === undefined) {
-      itemIndex.set(key, items.length);
-      items.push(remappedItem);
-      continue;
+    let sources = itemBuckets.get(key);
+    if (!sources) {
+      sources = new Map();
+      itemBuckets.set(key, sources);
+      itemBucketOrder.push(key);
     }
-    let merged = fillMissingFields(items[existingIndex], remappedItem);
-    if (toTimeMs(remappedItem.updatedAt) > toTimeMs(merged.updatedAt)) {
-      merged = { ...merged, updatedAt: remappedItem.updatedAt };
+    let source = sources.get(item.memoId);
+    if (!source) {
+      source = { firstPosition: itemPosition, items: [] };
+      sources.set(item.memoId, source);
     }
-    if (toTimeMs(remappedItem.createdAt) < toTimeMs(merged.createdAt)) {
-      merged = { ...merged, createdAt: remappedItem.createdAt };
-    }
-    items[existingIndex] = merged;
+    source.items.push(remappedItem);
+    itemPosition += 1;
   }
+
+  const resolvedItemBuckets: { firstPosition: number; items: LineItem[] }[] = [];
+  for (const key of itemBucketOrder) {
+    const sources = itemBuckets.get(key);
+    if (!sources) continue;
+    let base: ItemSourceGroup | null = null;
+    for (const source of sources.values()) {
+      if (
+        !base ||
+        source.items.length > base.items.length ||
+        (source.items.length === base.items.length &&
+          source.firstPosition < base.firstPosition)
+      ) {
+        base = source;
+      }
+    }
+    if (!base) continue;
+    const mergedItems = base.items.map((item) => ({ ...item }));
+    for (const source of sources.values()) {
+      if (source === base) continue;
+      for (let i = 0; i < source.items.length; i += 1) {
+        const incoming = source.items[i];
+        const existing = mergedItems[i];
+        if (!existing) {
+          mergedItems.push({ ...incoming });
+          continue;
+        }
+        let merged = fillMissingFields(existing, incoming);
+        if (toTimeMs(incoming.updatedAt) > toTimeMs(merged.updatedAt)) {
+          merged = { ...merged, updatedAt: incoming.updatedAt };
+        }
+        if (toTimeMs(incoming.createdAt) < toTimeMs(merged.createdAt)) {
+          merged = { ...merged, createdAt: incoming.createdAt };
+        }
+        mergedItems[i] = merged;
+      }
+    }
+    resolvedItemBuckets.push({ firstPosition: base.firstPosition, items: mergedItems });
+  }
+  resolvedItemBuckets.sort((a, b) => a.firstPosition - b.firstPosition);
+  const items: LineItem[] = resolvedItemBuckets.flatMap((bucket) => bucket.items);
 
   // Правила: перенаправляем ссылки на канонических поставщиков и склеиваем дубли
   // с одинаковым нормализованным ключевым словом и тем же основным поставщиком.

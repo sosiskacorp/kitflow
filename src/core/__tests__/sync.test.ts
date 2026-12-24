@@ -290,6 +290,61 @@ describe('Cloud Sync & Merge Core', () => {
     expect(mergeVaultDocuments(healed, healed)).toEqual(healed);
   });
 
+  it('сохраняет одинаковые строки внутри одной заявки и склеивает их только между копиями', () => {
+    const memo = (id: string, number: string, extra: Partial<RequestMemo> = {}): RequestMemo => ({
+      id,
+      number,
+      department: '',
+      createdAt: '2026-12-23T09:00:00.000Z',
+      updatedAt: '2026-12-23T09:00:00.000Z',
+      ...extra,
+    });
+    const cream = (id: string, memoId: string, extra: Partial<LineItem> = {}): LineItem => ({
+      id,
+      memoId,
+      status: 'to_order',
+      name: 'Регенерирующий крем (100 мл.)',
+      qty: 12,
+      unit: 'шт.',
+      size: '',
+      createdAt: '2026-12-23T09:00:00.000Z',
+      updatedAt: '2026-12-23T09:00:00.000Z',
+      ...extra,
+    });
+
+    // Одна заявка с двумя намеренно одинаковыми строками не должна терять одну из них.
+    const single: VaultDocument = {
+      ...createEmptyVault(),
+      updatedAt: '2026-12-23T09:00:00.000Z',
+      memos: [memo('m1', 'Лф291-04-40')],
+      items: [cream('i1', 'm1', { note: 'первая' }), cream('i2', 'm1', { note: 'вторая' })],
+    };
+    const normalizedSingle = normalizeVaultDocument(single);
+    expect(normalizedSingle.items.map((it) => it.id)).toEqual(['i1', 'i2']);
+    expect(normalizedSingle.items.map((it) => it.note)).toEqual(['первая', 'вторая']);
+    expect(normalizeVaultDocument(normalizedSingle)).toEqual(normalizedSingle);
+    expect(mergeVaultDocuments(single, single).items).toHaveLength(2);
+
+    // Две копии одной заявки с одинаковыми строками склеиваются попарно, сохраняя обе строки.
+    const copies: VaultDocument = {
+      ...single,
+      memos: [memo('m1', 'Лф291-04-40'), memo('m2', ' лф291-04-40 ', { author: 'Иванов' })],
+      items: [
+        cream('i1', 'm1'),
+        cream('i2', 'm1'),
+        cream('i3', 'm2', { note: 'копия 1' }),
+        cream('i4', 'm2', { note: 'копия 2' }),
+      ],
+    };
+    const mergedCopies = normalizeVaultDocument(copies);
+    expect(mergedCopies.memos).toHaveLength(1);
+    expect(mergedCopies.memos[0].id).toBe('m2');
+    expect(mergedCopies.items.map((it) => it.id)).toEqual(['i1', 'i2']);
+    expect(mergedCopies.items.map((it) => it.note)).toEqual(['копия 1', 'копия 2']);
+    expect(mergedCopies.items.every((it) => it.memoId === 'm2')).toBe(true);
+    expect(normalizeVaultDocument(mergedCopies)).toEqual(mergedCopies);
+  });
+
   it('не склеивает разные заявки с номером-заглушкой «б/н»', () => {
     const makeMemo = (id: string, number: string): RequestMemo => ({
       id,

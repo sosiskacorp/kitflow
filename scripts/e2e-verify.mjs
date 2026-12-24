@@ -38,7 +38,10 @@ async function run() {
       args: ['--headless=new'],
     });
 
-    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const ctx = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      colorScheme: 'dark',
+    });
     const page = await ctx.newPage();
 
     const errors = [];
@@ -84,6 +87,65 @@ async function run() {
     assert.ok(!leakCheck.idbText.includes('СпецПоставка-Альфа'), 'Plaintext leaked into IndexedDB!');
     assert.ok(!leakCheck.idbText.includes('Иванов И.И.'), 'PII leaked into IndexedDB!');
     assert.ok(leakCheck.idbText.includes('AES-256-GCM'), 'IndexedDB must store AES-256-GCM envelope');
+
+    // 2b. Supplier override dropdown must be readable and usable in dark theme
+    assert.equal(
+      await page.evaluate(() => document.documentElement.getAttribute('data-theme')),
+      'dark',
+      'Dark color scheme must activate the dark theme',
+    );
+    const supplierChip = page.locator('.table-clean .supplier-chip').first();
+    await supplierChip.waitFor({ state: 'visible', timeout: 5000 });
+    const previousSupplier = (await supplierChip.innerText()).trim();
+    await supplierChip.click();
+    const supplierSelect = page.locator('.table-clean select').first();
+    await supplierSelect.waitFor({ state: 'visible', timeout: 5000 });
+    const dropdownInfo = await supplierSelect.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        value: el.value,
+        colorScheme: style.colorScheme,
+        options: [...el.options].map((opt) => {
+          const optStyle = getComputedStyle(opt);
+          return {
+            text: (opt.textContent ?? '').trim(),
+            value: opt.value,
+            color: optStyle.color,
+            backgroundColor: optStyle.backgroundColor,
+          };
+        }),
+      };
+    });
+    assert.ok(
+      dropdownInfo.colorScheme.includes('dark'),
+      `Select must use dark color-scheme, got ${dropdownInfo.colorScheme}`,
+    );
+    assert.ok(dropdownInfo.options.length > 2, 'Supplier dropdown must contain options');
+    for (const opt of dropdownInfo.options) {
+      assert.ok(opt.text.length > 0, 'Supplier option label must not be empty');
+      assert.notEqual(
+        opt.backgroundColor,
+        'rgba(0, 0, 0, 0)',
+        `Supplier option "${opt.text}" must have explicit background`,
+      );
+      assert.notEqual(
+        opt.color,
+        opt.backgroundColor,
+        `Supplier option "${opt.text}" must contrast with its background`,
+      );
+    }
+    const targetSupplier = dropdownInfo.options.find(
+      (opt) => opt.value && opt.value !== dropdownInfo.value,
+    );
+    assert.ok(targetSupplier, 'Need another supplier option to test override');
+    await supplierSelect.selectOption(targetSupplier.value);
+    await page.locator('.table-clean .supplier-chip').first().waitFor({
+      state: 'visible',
+      timeout: 5000,
+    });
+    const updatedSupplier = (await page.locator('.table-clean .supplier-chip').first().innerText()).trim();
+    assert.notEqual(updatedSupplier, previousSupplier, 'Supplier override must update the item');
+    assert.equal(updatedSupplier, targetSupplier.text, 'Supplier chip must show the selected supplier');
 
     // 3. Optional real workbook smoke-test (passed via env var, never committed)
     const testXlsx = process.env.TEST_XLSX_PATH;
