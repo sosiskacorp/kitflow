@@ -15,6 +15,8 @@ import {
   findMemoByNumber,
   mergeVaultDocuments,
   normalizeVaultDocument,
+  recordTombstone,
+  removeTombstones,
 } from '../sync/mergeVault';
 import { mergeBeforeCloudPush } from '../sync/pushMerge';
 import type {
@@ -856,6 +858,161 @@ describe('Cloud Sync & Merge Core', () => {
           (it) => it.supplierId === supplierId || it.overrideSupplierId === supplierId,
         ),
       ).toBe(false);
+    }
+  });
+
+  it('отмена удаления возвращает запись, снимает надгробие и переживает слияние', () => {
+    const base = createDemoVault();
+    const deletedAt = new Date().toISOString();
+    const restoredAt = new Date(Date.now() + 1000).toISOString();
+
+    // Позиция
+    const item = base.items[0];
+    const deletedItemDoc: VaultDocument = {
+      ...base,
+      updatedAt: deletedAt,
+      items: base.items.filter((x) => x.id !== item.id),
+      tombstones: recordTombstone(base.tombstones, 'item', item.id, deletedAt),
+    };
+    expect(deletedItemDoc.tombstones.some((t) => t.kind === 'item' && t.id === item.id)).toBe(
+      true,
+    );
+    const restoredItemDoc: VaultDocument = {
+      ...deletedItemDoc,
+      updatedAt: restoredAt,
+      items: [...deletedItemDoc.items, { ...item, updatedAt: restoredAt }],
+      tombstones: removeTombstones(deletedItemDoc.tombstones, 'item', [item.id]),
+    };
+    expect(
+      restoredItemDoc.tombstones.some((t) => t.kind === 'item' && t.id === item.id),
+    ).toBe(false);
+    for (const merged of [
+      mergeVaultDocuments(restoredItemDoc, deletedItemDoc),
+      mergeVaultDocuments(deletedItemDoc, restoredItemDoc),
+    ]) {
+      expect(merged.items.some((x) => x.id === item.id)).toBe(true);
+      expect(merged.tombstones.some((t) => t.kind === 'item' && t.id === item.id)).toBe(false);
+    }
+
+    // Заявка со всеми её позициями
+    const memo = base.memos.find((m) => base.items.some((it) => it.memoId === m.id))!;
+    const memoItems = base.items.filter((it) => it.memoId === memo.id);
+    const deletedMemoDoc: VaultDocument = {
+      ...base,
+      updatedAt: deletedAt,
+      memos: base.memos.filter((m) => m.id !== memo.id),
+      items: base.items.filter((it) => it.memoId !== memo.id),
+      tombstones: memoItems.reduce(
+        (tombstones, it) => recordTombstone(tombstones, 'item', it.id, deletedAt),
+        recordTombstone(base.tombstones, 'memo', memo.id, deletedAt),
+      ),
+    };
+    const restoredMemoDoc: VaultDocument = {
+      ...deletedMemoDoc,
+      updatedAt: restoredAt,
+      memos: [...deletedMemoDoc.memos, { ...memo, updatedAt: restoredAt }],
+      items: [
+        ...deletedMemoDoc.items,
+        ...memoItems.map((it) => ({ ...it, updatedAt: restoredAt })),
+      ],
+      tombstones: removeTombstones(
+        removeTombstones(deletedMemoDoc.tombstones, 'memo', [memo.id]),
+        'item',
+        memoItems.map((it) => it.id),
+      ),
+    };
+    for (const merged of [
+      mergeVaultDocuments(restoredMemoDoc, deletedMemoDoc),
+      mergeVaultDocuments(deletedMemoDoc, restoredMemoDoc),
+    ]) {
+      expect(merged.memos.some((m) => m.id === memo.id)).toBe(true);
+      expect(merged.items.some((it) => it.memoId === memo.id)).toBe(true);
+      expect(
+        merged.tombstones.some(
+          (t) => t.id === memo.id || memoItems.some((it) => it.id === t.id),
+        ),
+      ).toBe(false);
+    }
+
+    // Правило подбора
+    const rule = base.rules[0];
+    const deletedRuleDoc: VaultDocument = {
+      ...base,
+      updatedAt: deletedAt,
+      rules: base.rules.filter((r) => r.id !== rule.id),
+      tombstones: recordTombstone(base.tombstones, 'rule', rule.id, deletedAt),
+    };
+    const restoredRuleDoc: VaultDocument = {
+      ...deletedRuleDoc,
+      updatedAt: restoredAt,
+      rules: [...deletedRuleDoc.rules, { ...rule, updatedAt: restoredAt }],
+      tombstones: removeTombstones(deletedRuleDoc.tombstones, 'rule', [rule.id]),
+    };
+    for (const merged of [
+      mergeVaultDocuments(restoredRuleDoc, deletedRuleDoc),
+      mergeVaultDocuments(deletedRuleDoc, restoredRuleDoc),
+    ]) {
+      expect(merged.rules.some((r) => r.id === rule.id)).toBe(true);
+      expect(merged.tombstones.some((t) => t.kind === 'rule' && t.id === rule.id)).toBe(false);
+    }
+
+    // Поставщик с правилами и ссылками в позициях
+    const supplier =
+      base.suppliers.find((s) => countSupplierReferences(base, s.id).rules > 0) ??
+      base.suppliers[0];
+    const removed = removeSupplierWithReferences(base, supplier.id, deletedAt);
+    const removedRuleIds = base.rules
+      .filter((r) => r.primarySupplierId === supplier.id || r.alternativeSupplierId === supplier.id)
+      .map((r) => r.id);
+    const removedItemRefs = base.items
+      .filter((it) => it.supplierId === supplier.id || it.overrideSupplierId === supplier.id)
+      .map((it) => ({
+        id: it.id,
+        supplierId: it.supplierId,
+        overrideSupplierId: it.overrideSupplierId,
+      }));
+    const restoredSupplierDoc: VaultDocument = {
+      ...removed.doc,
+      updatedAt: restoredAt,
+      suppliers: [...removed.doc.suppliers, { ...supplier, updatedAt: restoredAt }],
+      rules: [
+        ...removed.doc.rules,
+        ...base.rules
+          .filter((r) => removedRuleIds.includes(r.id))
+          .map((r) => ({ ...r, updatedAt: restoredAt })),
+      ],
+      items: removed.doc.items.map((it) => {
+        const ref = removedItemRefs.find((x) => x.id === it.id);
+        if (!ref) return it;
+        return {
+          ...it,
+          supplierId: ref.supplierId,
+          overrideSupplierId: ref.overrideSupplierId,
+          updatedAt: restoredAt,
+        };
+      }),
+      tombstones: removeTombstones(
+        removeTombstones(removed.doc.tombstones, 'supplier', [supplier.id]),
+        'rule',
+        removedRuleIds,
+      ),
+    };
+    for (const merged of [
+      mergeVaultDocuments(restoredSupplierDoc, removed.doc),
+      mergeVaultDocuments(removed.doc, restoredSupplierDoc),
+    ]) {
+      expect(merged.suppliers.some((s) => s.id === supplier.id)).toBe(true);
+      expect(merged.rules.some((r) => removedRuleIds.includes(r.id))).toBe(true);
+      if (removedItemRefs.length > 0) {
+        expect(
+          merged.items.some(
+            (it) => it.supplierId === supplier.id || it.overrideSupplierId === supplier.id,
+          ),
+        ).toBe(true);
+      }
+      expect(merged.tombstones.some((t) => t.kind === 'supplier' && t.id === supplier.id)).toBe(
+        false,
+      );
     }
   });
 

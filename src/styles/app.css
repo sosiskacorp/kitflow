@@ -696,6 +696,25 @@ button {
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-md);
   font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.toast-action {
+  background: transparent;
+  color: inherit;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  padding: 3px 10px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.toast-action:hover {
+  opacity: 0.85;
 }
 
 /* Mobile Tab Bar (Apple HIG style) & Navigation Sheet */
@@ -1039,6 +1058,7 @@ button {
     bottom: calc(72px + env(safe-area-inset-bottom, 0px));
     left: 12px;
     right: 12px;
+    justify-content: center;
     text-align: center;
   }
 }
@@ -1171,6 +1191,7 @@ button {
     bottom: 8px;
     left: 6px;
     right: 6px;
+    justify-content: center;
     font-size: 11.5px;
     padding: 6px 8px;
   }

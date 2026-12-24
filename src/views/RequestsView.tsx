@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   BookPlus,
   Building2,
@@ -34,7 +34,10 @@ import {
 } from '../core/domain/schema';
 import { matchSupplierForItem, type MatchResult } from '../core/matching/matcher';
 import { importWorkbookXlsx } from '../core/parsers/xlsxImporter';
-import { recordTombstone } from '../core/sync/mergeVault';
+import { recordTombstone, removeTombstones } from '../core/sync/mergeVault';
+
+/** Окно, в течение которого можно отменить удаление (как и жизнь тоста с действием). */
+const UNDO_WINDOW_MS = 8000;
 
 interface RequestsViewProps {
   doc: VaultDocument;
@@ -47,7 +50,7 @@ interface RequestsViewProps {
   onSaveCard: (card: ProductCard) => Promise<void>;
   onDeleteCard: (cardId: string) => Promise<void>;
   onImportCards?: (incoming: Partial<ProductCard>[]) => Promise<number>;
-  onNotify: (msg: string) => void;
+  onNotify: (msg: string, action?: { label: string; onClick: () => void }) => void;
   onGetAttachment: (id: string) => Promise<Uint8Array | null>;
   onDeleteAttachment?: (id: string) => Promise<void>;
   onNavigate?: (tab: string) => void;
@@ -98,6 +101,8 @@ export function RequestsView({
   onDeleteAttachment,
   onNavigate,
 }: RequestsViewProps) {
+  // Отложенное удаление байтов вложений: таймеры по id вложения, чтобы успеть отменить.
+  const attachmentTimersRef = useRef<Record<string, number>>({});
   const [search, setSearch] = useState('');
   const [quickFilter, setQuickFilter] = useState<QuickFilter>(() => {
     const hasToOrder = doc.items.some((it) => TO_ORDER_STATUSES.has(it.status));
@@ -484,6 +489,7 @@ export function RequestsView({
   };
 
   const handleDeleteItem = async (it: LineItem) => {
+    const snapshot: LineItem = { ...it };
     await onUpdateDoc(
       (prev) => ({
         ...prev,
@@ -497,16 +503,41 @@ export function RequestsView({
         summary: `Удалена позиция «${it.name}»`,
       },
     );
-    onNotify('Позиция удалена');
+    onNotify('Позиция удалена', {
+      label: 'Отменить',
+      onClick: () => {
+        void onUpdateDoc(
+          (prev) => {
+            const now = new Date().toISOString();
+            const items = prev.items.some((x) => x.id === snapshot.id)
+              ? prev.items
+              : [...prev.items, { ...snapshot, updatedAt: now }];
+            return {
+              ...prev,
+              items,
+              tombstones: removeTombstones(prev.tombstones, 'item', [snapshot.id]),
+            };
+          },
+          {
+            action: 'ITEM_RESTORED',
+            entityType: 'line_item',
+            entityId: snapshot.id,
+            summary: `Возвращена позиция «${snapshot.name}»`,
+          },
+        ).then(() => onNotify('Позиция восстановлена'));
+      },
+    });
   };
 
   const handleDeleteMemo = async (memo: RequestMemo) => {
     const memoItems = doc.items.filter((it) => it.memoId === memo.id);
     const title = memo.number?.trim() || 'без номера';
     const confirmed = window.confirm(
-      `Удалить заявку ${title} и все её позиции (${memoItems.length} шт.)? Это действие нельзя отменить.`,
+      `Удалить заявку ${title} и все её позиции (${memoItems.length} шт.)? Удалённое можно вернуть кнопкой «Отменить» в течение 8 секунд.`,
     );
     if (!confirmed) return;
+    const memoSnapshot: RequestMemo = { ...memo };
+    const itemsSnapshot: LineItem[] = memoItems.map((it) => ({ ...it }));
     await onUpdateDoc(
       (prev) => {
         const removedIds = prev.items.filter((x) => x.memoId === memo.id).map((x) => x.id);
@@ -531,15 +562,59 @@ export function RequestsView({
       for (const it of memoItems) next.delete(it.id);
       return next;
     });
-    // Скан заявки больше не нужен: удаляем зашифрованное вложение (ошибка не фатальна).
-    if (memo.attachment && onDeleteAttachment) {
-      try {
-        await onDeleteAttachment(memo.attachment.id);
-      } catch {
-        // Заявка уже удалена; вложение могло остаться — не считаем это ошибкой
-      }
+    // Скан заявки удаляем только после окна отмены, чтобы восстановленная заявка не осталась без вложения.
+    const attachmentId = memo.attachment?.id;
+    if (attachmentId && onDeleteAttachment) {
+      const timer = window.setTimeout(() => {
+        delete attachmentTimersRef.current[attachmentId];
+        void onDeleteAttachment(attachmentId).catch(() => {
+          // Заявка уже удалена; вложение могло остаться — не считаем это ошибкой
+        });
+      }, UNDO_WINDOW_MS);
+      attachmentTimersRef.current[attachmentId] = timer;
     }
-    onNotify('Заявка удалена');
+    onNotify('Заявка удалена', {
+      label: 'Отменить',
+      onClick: () => {
+        if (attachmentId) {
+          const timer = attachmentTimersRef.current[attachmentId];
+          if (timer !== undefined) {
+            window.clearTimeout(timer);
+            delete attachmentTimersRef.current[attachmentId];
+          }
+        }
+        void onUpdateDoc(
+          (prev) => {
+            const now = new Date().toISOString();
+            const memos = prev.memos.some((m) => m.id === memoSnapshot.id)
+              ? prev.memos
+              : [...prev.memos, { ...memoSnapshot, updatedAt: now }];
+            const existingItemIds = new Set(prev.items.map((x) => x.id));
+            const restoredItems = itemsSnapshot
+              .filter((x) => !existingItemIds.has(x.id))
+              .map((x) => ({ ...x, updatedAt: now }));
+            let tombstones = removeTombstones(prev.tombstones, 'memo', [memoSnapshot.id]);
+            tombstones = removeTombstones(
+              tombstones,
+              'item',
+              itemsSnapshot.map((x) => x.id),
+            );
+            return {
+              ...prev,
+              memos,
+              items: [...prev.items, ...restoredItems],
+              tombstones,
+            };
+          },
+          {
+            action: 'MEMO_RESTORED',
+            entityType: 'memo',
+            entityId: memoSnapshot.id,
+            summary: `Возвращена заявка ${title} (${itemsSnapshot.length} поз.)`,
+          },
+        ).then(() => onNotify('Заявка восстановлена'));
+      },
+    });
   };
 
   const handleOpenAttachment = async (memo?: RequestMemo) => {

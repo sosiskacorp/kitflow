@@ -1,12 +1,19 @@
 import React, { useState } from 'react';
 import { Plus, Search, Trash2 } from 'lucide-react';
-import { makeId, type VaultDocument } from '../core/domain/schema';
+import {
+  makeId,
+  type MatchingRule,
+  type Supplier,
+  type VaultDocument,
+} from '../core/domain/schema';
 import { matchSupplierForItem } from '../core/matching/matcher';
 import {
   countSupplierReferences,
+  itemsReferencingSupplier,
   removeSupplierWithReferences,
+  rulesReferencingSupplier,
 } from '../core/domain/supplierCleanup';
-import { recordTombstone } from '../core/sync/mergeVault';
+import { recordTombstone, removeTombstones } from '../core/sync/mergeVault';
 
 interface CatalogViewProps {
   doc: VaultDocument;
@@ -14,7 +21,7 @@ interface CatalogViewProps {
     updater: (prev: VaultDocument) => VaultDocument,
     audit?: { action: string; entityType: string; entityId: string; summary: string },
   ) => Promise<void>;
-  onNotify: (msg: string) => void;
+  onNotify: (msg: string, action?: { label: string; onClick: () => void }) => void;
 }
 
 export function CatalogView({ doc, onUpdateDoc, onNotify }: CatalogViewProps) {
@@ -77,7 +84,8 @@ export function CatalogView({ doc, onUpdateDoc, onNotify }: CatalogViewProps) {
     onNotify('Правило добавлено в Справочник');
   };
 
-  const handleDeleteRule = async (rule: { id: string; keyword: string }) => {
+  const handleDeleteRule = async (rule: MatchingRule) => {
+    const snapshot: MatchingRule = { ...rule };
     await onUpdateDoc(
       (prev) => ({
         ...prev,
@@ -91,18 +99,50 @@ export function CatalogView({ doc, onUpdateDoc, onNotify }: CatalogViewProps) {
         summary: `Правило «${rule.keyword}» удалено`,
       },
     );
-    onNotify('Правило удалено');
+    onNotify('Правило удалено', {
+      label: 'Отменить',
+      onClick: () => {
+        void onUpdateDoc(
+          (prev) => {
+            const now = new Date().toISOString();
+            const rules = prev.rules.some((x) => x.id === snapshot.id)
+              ? prev.rules
+              : [...prev.rules, { ...snapshot, updatedAt: now }];
+            return {
+              ...prev,
+              rules,
+              tombstones: removeTombstones(prev.tombstones, 'rule', [snapshot.id]),
+            };
+          },
+          {
+            action: 'RULE_RESTORED',
+            entityType: 'rule',
+            entityId: snapshot.id,
+            summary: `Возвращено правило «${snapshot.keyword}»`,
+          },
+        ).then(() => onNotify('Правило восстановлено'));
+      },
+    });
   };
 
-  const handleDeleteSupplier = async (supplier: { id: string; name: string }) => {
+  const handleDeleteSupplier = async (supplier: Supplier) => {
     const counts = countSupplierReferences(doc, supplier.id);
     const confirmed = window.confirm(
       `Удалить поставщика «${supplier.name}»?\n` +
         `Будут удалены правила подбора: ${counts.rules}.\n` +
         `Будут очищены ссылки на поставщика в позициях: ${counts.items}.\n` +
-        `Это действие нельзя отменить.`,
+        `Удалённое можно вернуть кнопкой «Отменить» в течение 8 секунд.`,
     );
     if (!confirmed) return;
+    const supplierSnapshot: Supplier = { ...supplier };
+    const rulesSnapshot: MatchingRule[] = rulesReferencingSupplier(doc, supplier.id).map((r) => ({
+      ...r,
+    }));
+    const itemRefsSnapshot = itemsReferencingSupplier(doc, supplier.id).map((it) => ({
+      id: it.id,
+      supplierId: it.supplierId,
+      overrideSupplierId: it.overrideSupplierId,
+    }));
     await onUpdateDoc(
       (prev) => removeSupplierWithReferences(prev, supplier.id).doc,
       {
@@ -112,7 +152,52 @@ export function CatalogView({ doc, onUpdateDoc, onNotify }: CatalogViewProps) {
         summary: `Удалён поставщик «${supplier.name}»: удалено правил — ${counts.rules}, очищено позиций — ${counts.items}`,
       },
     );
-    onNotify('Поставщик удалён');
+    onNotify('Поставщик удалён', {
+      label: 'Отменить',
+      onClick: () => {
+        void onUpdateDoc(
+          (prev) => {
+            const now = new Date().toISOString();
+            const suppliers = prev.suppliers.some((s) => s.id === supplierSnapshot.id)
+              ? prev.suppliers
+              : [...prev.suppliers, { ...supplierSnapshot, updatedAt: now }];
+            const existingRuleIds = new Set(prev.rules.map((r) => r.id));
+            const rules = [
+              ...prev.rules,
+              ...rulesSnapshot
+                .filter((r) => !existingRuleIds.has(r.id))
+                .map((r) => ({ ...r, updatedAt: now })),
+            ];
+            const refsById = new Map(itemRefsSnapshot.map((ref) => [ref.id, ref]));
+            const items = prev.items.map((it) => {
+              const ref = refsById.get(it.id);
+              if (!ref) return it;
+              const next = { ...it, updatedAt: now };
+              if (ref.supplierId !== undefined) next.supplierId = ref.supplierId;
+              if (ref.overrideSupplierId !== undefined) {
+                next.overrideSupplierId = ref.overrideSupplierId;
+              }
+              return next;
+            });
+            let tombstones = removeTombstones(prev.tombstones, 'supplier', [
+              supplierSnapshot.id,
+            ]);
+            tombstones = removeTombstones(
+              tombstones,
+              'rule',
+              rulesSnapshot.map((r) => r.id),
+            );
+            return { ...prev, suppliers, rules, items, tombstones };
+          },
+          {
+            action: 'SUPPLIER_RESTORED',
+            entityType: 'supplier',
+            entityId: supplierSnapshot.id,
+            summary: `Возвращён поставщик «${supplierSnapshot.name}»: правил — ${rulesSnapshot.length}, позиций — ${itemRefsSnapshot.length}`,
+          },
+        ).then(() => onNotify('Поставщик восстановлен'));
+      },
+    });
   };
 
   const handleAddSupplier = async (e: React.FormEvent) => {
