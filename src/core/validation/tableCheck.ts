@@ -80,6 +80,18 @@ function isDoubleMemoNumber(raw: string): boolean {
   return (s.match(/Лф/gi) ?? []).length >= 2;
 }
 
+/** Срок поставки задан приблизительно: «до 13.03.2026», «до конца декабря». */
+function isApproxDeliveryTerm(raw: string): boolean {
+  return /^до\s+\S/i.test(raw.trim());
+}
+
+const REQUEST_NOTE_RE = /(запрос|отправлен|заказано|\bsent\b)/i;
+
+/** В примечании (или комментарии журнала) есть отметка о том, что запрос поставщику уже сделан. */
+function hasRequestNote(it: LineItem): boolean {
+  return REQUEST_NOTE_RE.test(`${it.note ?? ''} ${it.journalComment ?? ''}`);
+}
+
 function duplicateKey(it: LineItem): string {
   return [
     it.memoId,
@@ -170,17 +182,19 @@ export function checkTable(doc: VaultDocument): {
       );
     }
 
-    // 3. Срок поставки: не дата или позже поступления
+    // 3. Срок поставки: «до …» без даты или дата позже поступления
     const termRaw = (it.deliveryTerm ?? '').trim();
     if (termRaw) {
       const termDate = parseDeliveryTermDate(termRaw);
       if (!termDate) {
-        push(
-          'term_not_date',
-          it,
-          memoNumber,
-          `Срок поставки «${termRaw}» не распознаётся как дата`,
-        );
+        if (isApproxDeliveryTerm(termRaw)) {
+          push(
+            'term_not_date',
+            it,
+            memoNumber,
+            `Срок поставки «${termRaw}» не распознаётся как дата`,
+          );
+        }
       } else if (isIsoDate(it.receivedDate) && termDate > it.receivedDate) {
         push(
           'term_after_received',
@@ -200,13 +214,13 @@ export function checkTable(doc: VaultDocument): {
       push('empty_amount', it, memoNumber, `Не заполнена сумма, хотя ${what}`);
     }
 
-    // 5. Пустой поставщик (кроме отменённых)
-    if (!it.supplierId && it.status !== 'cancelled') {
+    // 5. Пустой поставщик (кроме отменённых и уже полученных на склад)
+    if (!it.supplierId && it.status !== 'cancelled' && it.status !== 'in_stock') {
       push('empty_supplier', it, memoNumber, 'Не указан поставщик');
     }
 
-    // 6. «Запрос отправлен» без даты запроса
-    if (it.status === 'requested' && !it.requestedDate) {
+    // 6. «Запрос отправлен» без даты запроса (если в примечании нет отметки о запросе)
+    if (it.status === 'requested' && !it.requestedDate && !hasRequestNote(it)) {
       push(
         'requested_without_date',
         it,

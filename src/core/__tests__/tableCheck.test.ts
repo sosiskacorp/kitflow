@@ -118,7 +118,7 @@ describe('checkTable', () => {
     expect(issue.message).toContain('06.02.2026');
   });
 
-  it('flags delivery term that is not a date as info', () => {
+  it('flags delivery term of «до …» form that is not a date as info', () => {
     const { issues, counts } = checkTable(
       docWith([memo('Лф300-04-27', '2026-01-10')], [item({ deliveryTerm: 'до 13.03.2026' })]),
     );
@@ -127,6 +127,21 @@ describe('checkTable', () => {
     expect(issue.severity).toBe('info');
     expect(issue.message).toContain('до 13.03.2026');
     expect(counts.term_after_received).toBe(0);
+
+    const approx = checkTable(
+      docWith([memo('Лф300-04-27', '2026-01-10')], [item({ deliveryTerm: 'до конца декабря' })]),
+    );
+    expect(approx.counts.term_not_date).toBe(1);
+  });
+
+  it('does not flag free-text delivery terms like «в наличии» or «18 дней»', () => {
+    const terms = ['в наличии', '18 дней', 'конец дек / нач. янв', '20 дней'];
+    const flagged = terms.map(
+      (deliveryTerm) =>
+        checkTable(docWith([memo('Лф300-04-27', '2026-01-10')], [item({ deliveryTerm })]))
+          .counts.term_not_date,
+    );
+    expect(flagged).toEqual([0, 0, 0, 0]);
   });
 
   it('ignores empty delivery term', () => {
@@ -170,7 +185,7 @@ describe('checkTable', () => {
     expect(noDates.counts.empty_amount).toBe(0);
   });
 
-  it('flags empty supplier unless the item is cancelled', () => {
+  it('flags empty supplier unless the item is cancelled or already in stock', () => {
     const { counts } = checkTable(
       docWith([memo('Лф08-04-216', '2026-11-01')], [item({ supplierId: undefined })]),
     );
@@ -183,6 +198,14 @@ describe('checkTable', () => {
       ),
     );
     expect(cancelled.counts.empty_supplier).toBe(0);
+
+    const inStock = checkTable(
+      docWith(
+        [memo('Лф08-04-216', '2026-11-01')],
+        [item({ supplierId: undefined, status: 'in_stock', note: 'В наличии' })],
+      ),
+    );
+    expect(inStock.counts.empty_supplier).toBe(0);
   });
 
   it('flags requested status without request date', () => {
@@ -194,6 +217,65 @@ describe('checkTable', () => {
     );
     expect(counts.requested_without_date).toBe(1);
     expect(issues.find((i) => i.kind === 'requested_without_date')!.severity).toBe('warn');
+  });
+
+  it('does not flag requested status without date when the note mentions a sent request', () => {
+    const notes = [
+      'Запрос отправлен 02.11.2026',
+      'запрос поставщику отправлен',
+      'ЗАКАЗАНО',
+      'sent to supplier',
+    ];
+    const flagged = notes.map(
+      (note) =>
+        checkTable(
+          docWith(
+            [memo('Лф08-04-216', '2026-11-01')],
+            [
+              item({
+                status: 'requested',
+                requestedDate: undefined,
+                paidDate: undefined,
+                receivedDate: undefined,
+                note,
+              }),
+            ],
+          ),
+        ).counts.requested_without_date,
+    );
+    expect(flagged).toEqual([0, 0, 0, 0]);
+
+    const emptyNote = checkTable(
+      docWith(
+        [memo('Лф08-04-216', '2026-11-01')],
+        [
+          item({
+            status: 'requested',
+            requestedDate: undefined,
+            paidDate: undefined,
+            receivedDate: undefined,
+            note: 'ждём счёт',
+          }),
+        ],
+      ),
+    );
+    expect(emptyNote.counts.requested_without_date).toBe(1);
+
+    const journalNote = checkTable(
+      docWith(
+        [memo('Лф08-04-216', '2026-11-01')],
+        [
+          item({
+            status: 'requested',
+            requestedDate: undefined,
+            paidDate: undefined,
+            receivedDate: undefined,
+            journalComment: 'ЗАКАЗАНО, запрос отправлен 02.11.2026',
+          }),
+        ],
+      ),
+    );
+    expect(journalNote.counts.requested_without_date).toBe(0);
   });
 
   it('flags two memo numbers in one cell', () => {
