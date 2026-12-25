@@ -47,6 +47,37 @@ function cellToIsoDate(v: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * Приводит номер заявки к виду «Лф…»: «ЛФ08-04-216» → «Лф08-04-216»,
+ * «Лф-238-04-275» → «Лф238-04-275», «Лф 225-04-557» → «Лф225-04-557».
+ * «б/н (HD …)», «№ …» и ячейки с двумя номерами не трогаем.
+ */
+export function normalizeMemoNumber(raw: string): string {
+  const s = raw.trim().replace(/\u00A0/g, ' ');
+  if (!s) return '';
+  if (s.includes(',')) return s; // два номера в ячейке — ловит проверка таблицы
+  if (/^(б\/н|№)/i.test(s)) return s;
+  return s.replace(/^[Лл]\s*[Фф]\s*-?\s*/u, 'Лф');
+}
+
+/**
+ * «Срок поставки» из Журнала: Excel-дата «2026-02-20 00:00:00» (текстом или как Date)
+ * сохраняется как «20.02.2026»; текст вроде «до 13.03.2026» остаётся как есть.
+ */
+export function normalizeDeliveryTerm(v: unknown): string | undefined {
+  if (v === null || v === undefined || v === '') return undefined;
+  if (v instanceof Date && !Number.isNaN(v.getTime())) {
+    const d = String(v.getDate()).padStart(2, '0');
+    const m = String(v.getMonth() + 1).padStart(2, '0');
+    return `${d}.${m}.${v.getFullYear()}`;
+  }
+  const s = String(v).trim();
+  if (!s) return undefined;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[ T].*)?$/.exec(s);
+  if (iso) return `${iso[3]}.${iso[2]}.${iso[1]}`;
+  return s;
+}
+
 function cellToNumber(v: unknown): number | undefined {
   if (typeof v === 'number' && Number.isFinite(v)) return v;
   if (typeof v === 'string') {
@@ -203,8 +234,9 @@ export async function importWorkbookXlsx(
 
   // 5. Active / recent requests from «Ввод заявок»
   const memoMapByNum = new Map<string, RequestMemo>();
-  const getOrCreateMemo = (number: string, date?: string, dept?: string, seqNo?: number, ovsNo?: string): RequestMemo => {
-    const key = number.trim().toLowerCase().replace(/\s+/g, '');
+  const getOrCreateMemo = (rawNumber: string, date?: string, dept?: string, seqNo?: number, ovsNo?: string): RequestMemo => {
+    const number = normalizeMemoNumber(rawNumber);
+    const key = number.toLowerCase().replace(/\s+/g, '');
     const existing = memoMapByNum.get(key);
     if (existing) {
       if (!existing.date && date) existing.date = date;
@@ -253,7 +285,7 @@ export async function importWorkbookXlsx(
   }
   for (let i = startVvod; i < vvodRows.length; i++) {
     const r = vvodRows[i];
-    const no = cellToString(r[1]);
+    const no = normalizeMemoNumber(cellToString(r[1]));
     if (no) {
       curMemo = getOrCreateMemo(no, cellToIsoDate(r[2]), cellToString(r[3]));
     }
@@ -304,7 +336,7 @@ export async function importWorkbookXlsx(
       const r = jRows[i];
       const seqCell = cellToNumber(r[0]);
       const ovsCell = cellToString(r[1]);
-      const noCell = cellToString(r[2]);
+      const noCell = normalizeMemoNumber(cellToString(r[2]));
       if (noCell) {
         jMemoNo = noCell;
         jMemoDt = cellToIsoDate(r[3]);
@@ -329,7 +361,7 @@ export async function importWorkbookXlsx(
       const totalAmount = cellToNumber(r[10]);
       const invoiceNo = cellToString(r[11]) || undefined;
       const contractSpec = cellToString(r[12]) || undefined;
-      const deliveryTerm = cellToString(r[13]) || undefined;
+      const deliveryTerm = normalizeDeliveryTerm(r[13]);
       const paidDate = cellToIsoDate(r[14]);
       const receivedRaw = cellToString(r[15]);
       const receivedDate = cellToIsoDate(r[15]);

@@ -10,6 +10,7 @@ import {
   FileUp,
   History,
   LayoutDashboard,
+  ListChecks,
   Lock,
   Mail,
   Menu,
@@ -25,6 +26,7 @@ import { CLOUD_VAULT_LIMIT_BYTES } from './core/sync/firebaseSync';
 import { measureVaultSize, vaultLimitLevel } from './core/sync/vaultSize';
 import { useVaultStore } from './hooks/useVaultStore';
 import { CatalogView } from './views/CatalogView';
+import { CheckView } from './views/CheckView';
 import { DashboardView } from './views/DashboardView';
 import { ImportView } from './views/ImportView';
 import { JournalView } from './views/JournalView';
@@ -42,6 +44,7 @@ type TabId =
   | 'limits'
   | 'catalog'
   | 'journal'
+  | 'check'
   | 'settings';
 
 const NAV_ITEMS: { id: TabId; label: string; short: string; icon: React.ComponentType<{ size?: number }> }[] = [
@@ -51,12 +54,13 @@ const NAV_ITEMS: { id: TabId; label: string; short: string; icon: React.Componen
   { id: 'limits', label: 'Лимит и спец.', short: 'Лимит', icon: Calculator },
   { id: 'catalog', label: 'Справочник', short: 'Справ.', icon: BookOpen },
   { id: 'journal', label: 'Журнал', short: 'Журнал', icon: History },
+  { id: 'check', label: 'Проверка таблицы', short: 'Проверка', icon: ListChecks },
   { id: 'dashboard', label: 'Обзор', short: 'Обзор', icon: LayoutDashboard },
   { id: 'settings', label: 'Настройки', short: 'Настр.', icon: Settings },
 ];
 
 const PRIMARY_MOBILE_TABS: TabId[] = ['requests', 'import', 'journal', 'dashboard'];
-const MORE_TABS: TabId[] = ['letters', 'limits', 'catalog', 'settings'];
+const MORE_TABS: TabId[] = ['letters', 'limits', 'catalog', 'check', 'settings'];
 
 export function App() {
   const vault = useVaultStore();
@@ -364,6 +368,7 @@ export function App() {
               onNotify={vault.notify}
             />
           )}
+          {tab === 'check' && <CheckView doc={doc} />}
           {tab === 'settings' && (
             <SettingsView
               doc={doc}
