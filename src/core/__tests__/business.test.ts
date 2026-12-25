@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDemoVault } from '../domain/factory';
 import { findBestProductCard, normalizeProductName } from '../domain/productCards';
-import type { ProductCard } from '../domain/schema';
+import type { LineItem, ProductCard, Supplier } from '../domain/schema';
 import { buildLimitReport, evaluateInvoiceLimit, parseInvoiceDateIso } from '../limits/limitEngine';
 import { buildEmlContent, buildOrderBaskets, generateSupplierLetter } from '../letters/letterGenerator';
 import { detectDuplicates, matchSupplierForItem } from '../matching/matcher';
@@ -68,6 +68,53 @@ describe('Matching Engine, Limits, Letters, Parsers & Exporters', () => {
 
     const report = buildLimitReport(demo.items, demo.suppliers, 2026);
     expect(report.totalWithoutContractByMonth[11]).toBe(183_300);
+  });
+
+  it('lists limit exceedances strictly above 200 000 ₽ per supplier-month', () => {
+    const suppliers = [
+      { id: 's1', name: 'Спецобъединение-Н' },
+      { id: 's2', name: 'НВС' },
+      { id: 's3', name: 'ТД ТРАКТ' },
+    ] as Supplier[];
+    const mkItem = (
+      id: string,
+      supplierId: string,
+      totalAmount: number,
+      invoiceNo: string,
+    ): LineItem => ({
+      id,
+      memoId: 'm1',
+      status: 'paid',
+      name: 'Товар',
+      qty: 1,
+      unit: 'шт.',
+      supplierId,
+      totalAmount,
+      invoiceNo,
+      contractSpec: 'без договора',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    const items = [
+      mkItem('i1', 's1', 200_000, 'Счёт № 1 от 10.04.2026'), // ровно 200 000 — не превышение
+      mkItem('i2', 's1', 200_000.01, 'Счёт № 2 от 10.07.2026'), // превышение
+      mkItem('i3', 's2', 320_053, 'Счёт № 3 от 05.09.2026'),
+      mkItem('i4', 's2', 100_000, 'Счёт № 4 от 05.02.2026'),
+    ];
+
+    const report = buildLimitReport(items, suppliers, 2026, 200_000);
+    expect(report.exceedances).toHaveLength(2);
+    expect(report.exceedances[0]).toMatchObject({
+      supplierName: 'НВС',
+      monthIdx: 8,
+      amount: 320_053,
+    });
+    expect(report.exceedances[0].share).toBeCloseTo(320_053 / 200_000, 6);
+    expect(report.exceedances[1]).toMatchObject({
+      supplierName: 'Спецобъединение-Н',
+      monthIdx: 6,
+      amount: 200_000.01,
+    });
   });
 
   it('excludes ordered items from letters and generates RFC-5322 .eml', () => {

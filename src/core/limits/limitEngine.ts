@@ -37,6 +37,29 @@ export interface MonthlyLimitMatrixRow {
   yearTotal: number;
 }
 
+export interface LimitExceedance {
+  supplierId: string;
+  supplierName: string;
+  monthIdx: number; // 0..11
+  amount: number; // сумма без договора за месяц
+  share: number; // amount / monthlyLimitRub
+}
+
+export const LIMIT_MONTH_NAMES = [
+  'январь',
+  'февраль',
+  'март',
+  'апрель',
+  'май',
+  'июнь',
+  'июль',
+  'август',
+  'сентябрь',
+  'октябрь',
+  'ноябрь',
+  'декабрь',
+];
+
 export interface LimitReport {
   year: number;
   rows: MonthlyLimitMatrixRow[];
@@ -44,12 +67,14 @@ export interface LimitReport {
   totalContractByMonth: number[];
   missingDateCount: number;
   unspecifiedFormCount: number;
+  exceedances: LimitExceedance[];
 }
 
 export function buildLimitReport(
   items: readonly LineItem[],
   suppliers: readonly Supplier[],
   year: number,
+  monthlyLimitRub = 200_000,
 ): LimitReport {
   const supMap = new Map(suppliers.map((s) => [s.id, s]));
   const rowMap = new Map<string, MonthlyLimitMatrixRow>();
@@ -102,13 +127,34 @@ export function buildLimitReport(
     }
   }
 
+  const rows = Array.from(rowMap.values()).filter((r) => r.yearTotal > 0 || supMap.has(r.supplierId));
+
+  const exceedances: LimitExceedance[] = [];
+  if (monthlyLimitRub > 0) {
+    for (const r of rows) {
+      r.months.forEach((amount, monthIdx) => {
+        if (amount > monthlyLimitRub) {
+          exceedances.push({
+            supplierId: r.supplierId,
+            supplierName: r.supplierName,
+            monthIdx,
+            amount,
+            share: amount / monthlyLimitRub,
+          });
+        }
+      });
+    }
+    exceedances.sort((a, b) => b.amount - a.amount);
+  }
+
   return {
     year,
-    rows: Array.from(rowMap.values()).filter((r) => r.yearTotal > 0 || supMap.has(r.supplierId)),
+    rows,
     totalWithoutContractByMonth,
     totalContractByMonth,
     missingDateCount,
     unspecifiedFormCount,
+    exceedances,
   };
 }
 

@@ -166,7 +166,12 @@ export async function exportVaultToXlsx(doc: VaultDocument): Promise<Uint8Array>
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([sHeader, ...sRows]), 'Поставщики');
 
   // 6. Лимит
-  const limitReport = buildLimitReport(doc.items, doc.suppliers, doc.limits.activeYear);
+  const limitReport = buildLimitReport(
+    doc.items,
+    doc.suppliers,
+    doc.limits.activeYear,
+    doc.limits.monthlyLimitRub,
+  );
   const lHeader = ['Поставщик', 'Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн', 'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек', 'За год'];
   const lRows = limitReport.rows.map((r) => [
     sanitizeSpreadsheetCell(r.supplierName),

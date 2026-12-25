@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Calculator, FileDown } from 'lucide-react';
 import { formatMoney, formatRub, roundMoney, todayIsoDate, type VaultDocument } from '../core/domain/schema';
 import { exportSpecificationToDocx } from '../core/exporters/docxSpecExporter';
-import { buildLimitReport, evaluateInvoiceLimit } from '../core/limits/limitEngine';
+import { buildLimitReport, evaluateInvoiceLimit, LIMIT_MONTH_NAMES } from '../core/limits/limitEngine';
 import { matchSupplierForItem } from '../core/matching/matcher';
 import { downloadBytes } from '../utils/download';
 
@@ -68,8 +68,14 @@ export function LimitSpecView({ doc, onNotify }: LimitSpecViewProps) {
   });
 
   const report = useMemo(
-    () => buildLimitReport(doc.items, doc.suppliers, doc.limits.activeYear),
-    [doc.items, doc.suppliers, doc.limits.activeYear],
+    () =>
+      buildLimitReport(
+        doc.items,
+        doc.suppliers,
+        doc.limits.activeYear,
+        doc.limits.monthlyLimitRub,
+      ),
+    [doc.items, doc.suppliers, doc.limits.activeYear, doc.limits.monthlyLimitRub],
   );
 
   const handleExportDocx = async () => {
@@ -287,6 +293,34 @@ export function LimitSpecView({ doc, onNotify }: LimitSpecViewProps) {
             </tbody>
           </table>
         </div>
+      </div>
+
+      <div className="card">
+        <div className="card-title">
+          Превышения лимита за {report.year}: {report.exceedances.length}
+        </div>
+        {report.exceedances.length === 0 ? (
+          <div className="muted" style={{ fontSize: 13 }}>
+            Превышений нет
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {report.exceedances.map((ex) => (
+              <div
+                key={`${ex.supplierId}-${ex.monthIdx}`}
+                className="row-inline"
+                style={{ justifyContent: 'space-between', fontSize: 12.5, color: 'var(--danger)' }}
+              >
+                <span className="pii" style={{ fontWeight: 500 }}>
+                  {ex.supplierName} · {LIMIT_MONTH_NAMES[ex.monthIdx]}
+                </span>
+                <span className="num pii">
+                  {formatRub(ex.amount)} ({Math.round(ex.share * 100)}%)
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="card">
