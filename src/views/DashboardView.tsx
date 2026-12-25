@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, FileUp, Package, Plus, Warehouse } from 'lucide-react';
 import { formatRub, isActiveForOrder, type VaultDocument } from '../core/domain/schema';
-import { buildLimitReport } from '../core/limits/limitEngine';
+import { buildLimitReport, LIMIT_MONTH_NAMES } from '../core/limits/limitEngine';
 import { matchSupplierForItem } from '../core/matching/matcher';
 
 interface DashboardViewProps {
@@ -37,7 +37,12 @@ export function DashboardView({ doc, onNavigate }: DashboardViewProps) {
     bySupplier.set(m.effectiveSupplierId, cur);
   }
 
-  const limitReport = buildLimitReport(doc.items, doc.suppliers, doc.limits.activeYear);
+  const limitReport = buildLimitReport(
+    doc.items,
+    doc.suppliers,
+    doc.limits.activeYear,
+    doc.limits.monthlyLimitRub,
+  );
   const curMonthIdx = new Date().getMonth();
   const limitRows = limitReport.rows
     .map((r) => ({ name: r.supplierName, value: r.months[curMonthIdx] ?? 0 }))
@@ -191,6 +196,31 @@ export function DashboardView({ doc, onNavigate }: DashboardViewProps) {
             </button>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                Превышения за {doc.limits.activeYear}: {limitReport.exceedances.length}
+              </div>
+              {limitReport.exceedances.length === 0 ? (
+                <div className="muted" style={{ fontSize: 12.5 }}>
+                  Превышений нет
+                </div>
+              ) : (
+                limitReport.exceedances.map((ex) => (
+                  <div
+                    key={`${ex.supplierId}-${ex.monthIdx}`}
+                    className="row-inline"
+                    style={{ justifyContent: 'space-between', fontSize: 12.5, color: 'var(--danger)' }}
+                  >
+                    <span className="pii" style={{ fontWeight: 500 }}>
+                      {ex.supplierName} · {LIMIT_MONTH_NAMES[ex.monthIdx]}
+                    </span>
+                    <span className="num pii">
+                      {formatRub(ex.amount)} ({Math.round(ex.share * 100)}%)
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
             {limitRows.length === 0 ? (
               <div className="muted">За текущий месяц нет оплаченных/заведённых счетов без договора.</div>
             ) : (
